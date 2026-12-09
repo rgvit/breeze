@@ -1,0 +1,23 @@
+def androidRoot = new File(System.getProperty('rgvit.androidProject')).canonicalFile
+def buildRoot = new File(System.getProperty('rgvit.nativeBuildRoot')).canonicalFile
+
+gradle.beforeProject { project ->
+    if (project.rootDir.canonicalFile == androidRoot) {
+        def directoryName = project.path == ':' ? 'root' : project.path.substring(1).replace(':', '_')
+        // AGP launches a generated Windows batch file under build/intermediates.
+        // A module's physical pnpm path can put that file beyond MAX_PATH.
+        if (project.path != ':' && project.path != ':app') {
+            project.layout.buildDirectory.set(new File(buildRoot, "build/${directoryName}"))
+        }
+
+        def configureCMake = {
+            project.extensions.getByName('androidComponents').finalizeDsl { android ->
+                if (android.externalNativeBuild.cmake.path != null) {
+                    android.externalNativeBuild.cmake.buildStagingDirectory = new File(buildRoot, "cxx/${directoryName}")
+                }
+            }
+        }
+        project.pluginManager.withPlugin('com.android.application') { configureCMake() }
+        project.pluginManager.withPlugin('com.android.library') { configureCMake() }
+    }
+}

@@ -6,7 +6,7 @@ The Android app ID is `net.rgvit.breeze` and the URL scheme is `rgvitbreeze`. Th
 
 ## Build a standalone APK
 
-- Use the repository's supported Node version with pnpm `10.34.5`, JDK 17, and an Android SDK. Expo `57.x` and React Native `0.86.3` are installed from the lockfile. Use the Gradle wrapper emitted by Expo. On Windows, set `npm_config_script_shell` to Git Bash if the root `prepare` script fails in `cmd.exe`.
+- Use the repository's supported Node version with pnpm `10.34.5`, JDK 17, and Android SDK 36. Expo `57.x` and React Native `0.86.3` are installed from the lockfile. The generated project uses Gradle `9.3.1`, Build Tools `36.0.0`, NDK `27.1.12297006`, and Android CMake `3.22.1`. On Windows, set `npm_config_script_shell` to Git Bash if the root `prepare` script fails in `cmd.exe`.
 - Run `pnpm --filter 'breeze-mobile...' install --frozen-lockfile` from the repository root.
 - Set `EXPO_PUBLIC_API_URL` to the production Breeze HTTPS origin. Set `BREEZE_ANDROID_GOOGLE_SERVICES_FILE` to the absolute path of the matching Android `google-services.json` kept outside the repository. Expo copies this file into its ignored native build directory. Expo should not receive the Firebase Admin SDK service account.
 - For the private release set `BREEZE_MOBILE_RELEASE=1`, `BREEZE_MOBILE_ALLOW_NO_SENTRY=1`, `EXPO_PUBLIC_RGVIT_TELEMETRY=0`, `SENTRY_DISABLE_AUTO_UPLOAD=true`, and `EXPO_NO_TELEMETRY=1`. Leave the Sentry DSN and PostHog key and host unset. The fork has no upstream Sentry upload plugin. Runtime reporting requires a deliberate telemetry opt-in with project configuration.
@@ -14,6 +14,18 @@ The Android app ID is `net.rgvit.breeze` and the URL scheme is `rgvitbreeze`. Th
 - From `apps/mobile/android`, set the upstream Gradle release signing properties through `ORG_GRADLE_PROJECT_BREEZE_UPLOAD_STORE_FILE`, `ORG_GRADLE_PROJECT_BREEZE_UPLOAD_STORE_PASSWORD`, `ORG_GRADLE_PROJECT_BREEZE_UPLOAD_KEY_ALIAS`, and `ORG_GRADLE_PROJECT_BREEZE_UPLOAD_KEY_PASSWORD`. Use the permanent release key and inject its password from protected storage for the build process. Keep the keystore and its backup outside the checkout. An off-machine backup needs a recovery copy of the password because a Windows CurrentUser DPAPI export is tied to its Windows profile.
 - Run `gradlew.bat :app:assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a` for ARM64 Android. The APK is generated under `app/build/outputs/apk/release`. Run `apksigner verify --print-certs` and compare its SHA-256 with the permanent signing certificate before distributing. Upstream Gradle falls back to debug signing if signing properties are absent.
 - Use `aapt2 dump badging`, `aapt2 dump xmltree --file AndroidManifest.xml`, and `aapt2 dump resources` to check the final app ID, variant, scheme, permissions, and FCM resource values. Check the resource output privately. It includes Android Firebase client identifiers.
+
+### Windows path lengths
+
+For a deeply nested checkout, set `npm_config_virtual_store_dir_max_length=40` and give the frozen pnpm install `--virtual-store-dir <short-absolute-directory>` to keep the physical dependency paths short. A mapped drive can still lead Gradle and Node to resolve different roots. If AGP cannot launch `prefab_command.bat` or Ninja reports a path beyond 260 characters, use the build-path init script from the generated `apps/mobile/android` directory. Set `$nativeBuildRoot` to a short absolute directory outside `android`.
+
+```powershell
+.\gradlew.bat :app:assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a `
+  --init-script ..\scripts\windows-gradle-paths.gradle `
+  "-Drgvit.androidProject=$($PWD.Path)" "-Drgvit.nativeBuildRoot=$nativeBuildRoot"
+```
+
+The APK remains in the app's usual `app/build/outputs/apk/release` directory. Library outputs and CMake staging are generated under `$nativeBuildRoot`.
 
 ## Server-side push review
 
