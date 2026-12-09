@@ -18,6 +18,25 @@ import {
 
 const FALLBACK = 'https://api.fallback.example';
 
+describe('the first-run server choice', () => {
+  it('selects the configured RGV IT server and retains the upstream presets', async () => {
+    vi.stubEnv('EXPO_PUBLIC_API_URL', 'https://breeze.example.com/');
+    vi.resetModules();
+    try {
+      const { DEFAULT_SERVER_PRESET_ID, SERVER_PRESETS } = await import('./serverConfig');
+      expect(DEFAULT_SERVER_PRESET_ID).toBe('rgvit');
+      expect(SERVER_PRESETS).toEqual([
+        { id: 'rgvit', label: 'RGV IT Breeze', url: 'https://breeze.example.com' },
+        expect.objectContaining({ id: 'us' }),
+        expect.objectContaining({ id: 'eu' }),
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+});
+
 describe('buildAccountDeletionUrl', () => {
   it('builds from the selected server base', () => {
     expect(buildAccountDeletionUrl('https://us.2breeze.app', FALLBACK)).toBe(

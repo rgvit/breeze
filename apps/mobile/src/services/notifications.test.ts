@@ -98,6 +98,17 @@ describe('registerForPushNotifications', () => {
     await expect(registerForPushNotifications()).resolves.toMatchObject({ status: 'ok' });
   });
 
+  it('creates Android channels before requesting permission and a token on a clean install', async () => {
+    platform.OS = 'android';
+    notif.getPermissionsAsync.mockResolvedValue({ status: 'undetermined' });
+
+    await expect(registerForPushNotifications()).resolves.toMatchObject({ status: 'ok' });
+
+    expect(notif.setNotificationChannelAsync).toHaveBeenCalledWith('approvals', expect.any(Object));
+    expect(notif.setNotificationChannelAsync).toHaveBeenCalledBefore(notif.requestPermissionsAsync);
+    expect(notif.requestPermissionsAsync).toHaveBeenCalledBefore(notif.getDevicePushTokenAsync);
+  });
+
   it('reports unsupported on a simulator', async () => {
     device.isDevice = false;
 
@@ -149,10 +160,7 @@ describe('registerForPushNotifications', () => {
     });
   });
 
-  it('Android channel-setup failure does not reject or flip a registered token to failed (#3143)', async () => {
-    // The token is already registered with the API by the time channels are
-    // configured; a channel failure is a presentation nit, not a delivery
-    // failure. Pre-#3143 this ran after the catch and rejected the promise.
+  it('still attempts token registration after Android channel setup fails (#3143)', async () => {
     platform.OS = 'android';
     notif.setNotificationChannelAsync.mockRejectedValue(new Error('channel boom'));
 

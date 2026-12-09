@@ -2,7 +2,7 @@
 // App Store Connect privacy declaration this implies.
 //
 // Gating rules:
-//   - Disabled unless EXPO_PUBLIC_POSTHOG_KEY is set AND !__DEV__.
+//   - Requires RGV IT telemetry opt-in and an explicit PostHog project key and host.
 //   - When disabled, every export is a no-op so callers don't need to gate.
 //   - Every event fire is wrapped in try/catch so a broken SDK can never
 //     crash a render. We intentionally swallow errors: there is no surface
@@ -21,8 +21,9 @@ import type PostHogType from 'posthog-react-native';
 let client: PostHogType | null = null;
 
 const POSTHOG_KEY = process.env.EXPO_PUBLIC_POSTHOG_KEY;
-const POSTHOG_HOST = process.env.EXPO_PUBLIC_POSTHOG_HOST ?? 'https://us.i.posthog.com';
-const ENABLED = !!POSTHOG_KEY && !__DEV__;
+const POSTHOG_HOST = process.env.EXPO_PUBLIC_POSTHOG_HOST;
+const ENABLED = process.env.EXPO_PUBLIC_RGVIT_TELEMETRY === '1' &&
+  !!POSTHOG_KEY && !!POSTHOG_HOST && !__DEV__;
 
 export function initAnalytics(): void {
   if (!ENABLED || client) return;

@@ -1,17 +1,4 @@
-// Initialize Sentry as early as possible — must run before any other imports
-// that might throw, so crashes during startup are still captured.
-// `enabled` guards on (a) DSN being resolvable and (b) not running in dev, so a
-// dev build without a configured DSN is a no-op. A RELEASE build without one is
-// no longer possible: `app.config.js` refuses to produce a config for it (see
-// src/config/sentryDsn.js for why that location cannot be skipped).
-//
-// Source maps and dSYMs are uploaded by the `@sentry/react-native/expo` config
-// plugin, wired through the `organization` / `project` options in `app.json`.
-// It installs two Xcode build phases (JS source maps via `sentry-xcode.sh`,
-// native dSYMs via "Upload Debug Symbols to Sentry"), both of which need
-// SENTRY_AUTH_TOKEN in `.env.sentry-build-plugin` and both of which FAIL the
-// archive when it is missing. `metro.config.js` uses `getSentryExpoConfig` so
-// the bundle and its map carry matching debug IDs. See STORE_SUBMISSION.md.
+// Initialize crash reporting early for builds explicitly configured for RGV IT.
 import * as Sentry from '@sentry/react-native';
 import Constants from 'expo-constants';
 
@@ -28,36 +15,16 @@ import Constants from 'expo-constants';
 const asDsn = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() ? value.trim() : undefined;
 
-const SENTRY_DSN =
-  asDsn(process.env.EXPO_PUBLIC_SENTRY_DSN) ?? asDsn(Constants.expoConfig?.extra?.sentryDsn);
-
-Sentry.init({
-  dsn: SENTRY_DSN,
-  enabled: !!SENTRY_DSN && !__DEV__,
-  tracesSampleRate: 0.1,
-  enableNative: true,
-});
-
-// Deliberately NOT gated on __DEV__. It used to be, which made it unreachable
-// in the only build where it mattered: a release build with no DSN reports
-// nothing and said nothing, which is how this app went 90 days without
-// recording a single Sentry event while code all over it dutifully called
-// `captureException` for failures that have no UI.
-//
-// A release build should now be unable to reach this line at all — app.config.js
-// fails the build first — so if it ever fires in TestFlight it means the DSN
-// reached the config phase but not the bundle, which is worth seeing in
-// Console.app / `xcrun devicectl` output rather than not seeing at all.
-if (!SENTRY_DSN) {
-  console.warn(
-    '[breeze] EXPO_PUBLIC_SENTRY_DSN is not set — crash and error reporting is disabled. ' +
-      'Expected in local dev; in a release build this means telemetry is dead. See .env.example.'
-  );
+const sentryDsn = asDsn(process.env.EXPO_PUBLIC_SENTRY_DSN) ??
+  asDsn(Constants.expoConfig?.extra?.sentryDsn);
+const sentryEnabled = process.env.EXPO_PUBLIC_RGVIT_TELEMETRY === '1' &&
+  !!sentryDsn && !__DEV__;
+if (sentryEnabled) {
+  Sentry.init({ dsn: sentryDsn, tracesSampleRate: 0.1, enableNative: true });
 }
 
-// Initialize PostHog after Sentry so any throw inside analytics setup is
-// captured by Sentry. The analytics module gates itself on
-// EXPO_PUBLIC_POSTHOG_KEY + !__DEV__, so this is a no-op without config.
+// Initialize PostHog after Sentry. The analytics module requires its own
+// explicit project key and host in addition to the telemetry opt-in.
 //
 // PostHog identifies the user with their userId + traits (email, name).
 // App Store Connect privacy form must declare:
@@ -223,4 +190,4 @@ function App() {
   );
 }
 
-export default Sentry.wrap(App);
+export default sentryEnabled ? Sentry.wrap(App) : App;

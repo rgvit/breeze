@@ -23,56 +23,10 @@ export type PushRegistrationOutcome =
   | { status: 'unsupported'; reason: string }
   | { status: 'failed'; reason: string };
 
-export async function registerForPushNotifications(): Promise<PushRegistrationOutcome> {
-  if (!Device.isDevice) {
-    console.log('Push notifications require a physical device');
-    return { status: 'unsupported', reason: 'not_physical_device' };
-  }
-
-  // Everything from here on is inside one try/catch so the outcome contract is
-  // TOTAL: this function resolves to ok/unsupported/failed, never rejects.
-  // The permission calls used to run before the try — a throw there became an
-  // unhandled rejection in PushRegistrationGate and left the store stuck at
-  // 'idle' ("Checking push registration…" forever in Settings). #3143
-  let token: string | null = null;
-  try {
-    const { status: existingStatus } = await Notifications.getPermissionsAsync();
-    let finalStatus = existingStatus;
-
-    if (existingStatus !== 'granted') {
-      const { status } = await Notifications.requestPermissionsAsync();
-      finalStatus = status;
-    }
-
-    if (finalStatus !== 'granted') {
-      console.log('Push notification permission not granted');
-      return { status: 'failed', reason: 'permission_denied' };
-    }
-
-    // Native device push token for both platforms: raw APNs token on iOS,
-    // raw FCM registration token on Android. Needs NO Expo projectId/account
-    // on either platform — Android instead requires google-services.json
-    // bundled into the native build (see STORE_SUBMISSION.md). The server
-    // routes both natively via services/apns.ts and services/fcm.ts (#3639);
-    // the Expo push relay is no longer used by this app on either platform.
-    const tokenData = await Notifications.getDevicePushTokenAsync();
-    token = String(tokenData.data);
-
-    const platform = Platform.OS as 'ios' | 'android';
-    await apiRegisterPushToken(token, platform);
-
-    console.log('Push token registered');
-  } catch (error) {
-    console.error('Error getting push token:', error);
-    const reason = error instanceof Error ? error.message : 'unknown';
-    return { status: 'failed', reason };
-  }
-
+async function configureAndroidChannels(): Promise<void> {
   if (Platform.OS === 'android') {
-    // Best-effort: the token is already registered with the API at this point,
-    // so a channel-setup failure must not reject the promise (pre-#3143 it ran
-    // after the catch and did exactly that) nor flip the outcome to 'failed' —
-    // pushes still arrive, at worst with default channel presentation.
+    // Android 13+ needs a channel before requesting notification permission.
+    // A channel setup failure can still fall back to the system presentation.
     try {
       await Notifications.setNotificationChannelAsync('alerts', {
         name: 'Alerts',
@@ -119,8 +73,43 @@ export async function registerForPushNotifications(): Promise<PushRegistrationOu
       console.warn('[notifications] Android channel setup failed', err);
     }
   }
+}
 
-  return { status: 'ok', token };
+export async function registerForPushNotifications(): Promise<PushRegistrationOutcome> {
+  if (!Device.isDevice) {
+    console.log('Push notifications require a physical device');
+    return { status: 'unsupported', reason: 'not_physical_device' };
+  }
+
+  try {
+    await configureAndroidChannels();
+    const { status: existingStatus } = await Notifications.getPermissionsAsync();
+    let finalStatus = existingStatus;
+
+    if (existingStatus !== 'granted') {
+      const { status } = await Notifications.requestPermissionsAsync();
+      finalStatus = status;
+    }
+
+    if (finalStatus !== 'granted') {
+      console.log('Push notification permission not granted');
+      return { status: 'failed', reason: 'permission_denied' };
+    }
+
+    // Android uses the native FCM token; iOS uses the native APNs token.
+    // Breeze sends through those providers directly, without the Expo relay.
+    const tokenData = await Notifications.getDevicePushTokenAsync();
+    const token = String(tokenData.data);
+    const platform = Platform.OS as 'ios' | 'android';
+    await apiRegisterPushToken(token, platform);
+
+    console.log('Push token registered');
+    return { status: 'ok', token };
+  } catch (error) {
+    console.error('Error getting push token:', error);
+    const reason = error instanceof Error ? error.message : 'unknown';
+    return { status: 'failed', reason };
+  }
 }
 
 /**

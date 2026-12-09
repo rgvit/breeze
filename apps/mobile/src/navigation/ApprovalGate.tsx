@@ -17,11 +17,12 @@ import {
 import {
   addNotificationReceivedListener,
   addNotificationResponseReceivedListener,
+  getLastNotificationResponse,
   parseApprovalNotification,
   removeNotificationSubscription,
 } from '../services/notifications';
 import { ApprovalScreen } from '../screens/approvals/ApprovalScreen';
-import { shouldHandleTap } from './pushRouting';
+import { shouldHandleTap, shouldReplayResponse } from './pushRouting';
 import { useApprovalQueueSync } from '../screens/approvals/useApprovalQueueSync';
 import { useApprovalTheme, type, spacing, radii } from '../theme';
 
@@ -91,48 +92,62 @@ export function ApprovalGate({ children }: Props) {
   const lastHandledTap = useRef<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
+    let receivedLiveTap = false;
     dispatch(hydrateFromCache());
     dispatch(refreshPending());
 
-    void AsyncStorage.getItem(LAST_HANDLED_APPROVAL_RESPONSE_KEY)
-      .then((stored) => {
-        // Do not clobber a live tap that landed while storage was being read.
-        if (lastHandledTap.current === null) lastHandledTap.current = stored;
-      })
-      .catch(() => {
-        // Storage failure costs at most one redundant takeover.
-      });
-
-    const recv = addNotificationReceivedListener((n) => {
-      const parsed = parseApprovalNotification(n);
-      if (!parsed) return;
-      dispatch(setFocus(parsed.approvalId));
-      dispatch(fetchOne(parsed.approvalId))
+    const openApproval = (approvalId: string) => {
+      dispatch(setFocus(approvalId));
+      dispatch(fetchOne(approvalId))
         .unwrap()
         .catch(() => {
-          // rejected reducer surfaces the error; nothing else to do.
+          // The rejected reducer surfaces the error.
         });
-    });
-    const tap = addNotificationResponseReceivedListener((r) => {
-      const parsed = parseApprovalNotification(r.notification);
-      if (!parsed) return;
-      const identifier = r.notification.request.identifier;
-      if (!shouldHandleTap(identifier, lastHandledTap.current)) return;
+    };
+    const openTappedApproval = (approvalId: string, identifier: string) => {
       if (identifier) {
         lastHandledTap.current = identifier;
         AsyncStorage.setItem(LAST_HANDLED_APPROVAL_RESPONSE_KEY, identifier).catch(() => {
           // Storage failure costs at most one redundant takeover.
         });
       }
-      dispatch(setFocus(parsed.approvalId));
-      dispatch(fetchOne(parsed.approvalId))
-        .unwrap()
-        .catch(() => {
-          // rejected reducer surfaces the error; nothing else to do.
-        });
+      openApproval(approvalId);
+    };
+
+    const recv = addNotificationReceivedListener((notification) => {
+      const parsed = parseApprovalNotification(notification);
+      if (parsed) openApproval(parsed.approvalId);
+    });
+    const tap = addNotificationResponseReceivedListener((response) => {
+      const parsed = parseApprovalNotification(response.notification);
+      if (!parsed) return;
+      const identifier = response.notification.request.identifier;
+      if (!shouldHandleTap(identifier, lastHandledTap.current)) return;
+      receivedLiveTap = true;
+      openTappedApproval(parsed.approvalId, identifier);
     });
 
+    // This gate mounts after authentication and app unlock. A launch tap can
+    // arrive before then, so recover the native response that opened the app.
+    void (async () => {
+      const stored = await AsyncStorage.getItem(LAST_HANDLED_APPROVAL_RESPONSE_KEY)
+        .catch(() => null);
+      if (cancelled || receivedLiveTap) return;
+      if (lastHandledTap.current === null) lastHandledTap.current = stored;
+
+      const response = await getLastNotificationResponse();
+      if (cancelled || receivedLiveTap || !response) return;
+      const { notification } = response;
+      const parsed = parseApprovalNotification(notification);
+      const identifier = notification.request.identifier;
+      if (parsed && shouldReplayResponse(identifier, lastHandledTap.current)) {
+        openTappedApproval(parsed.approvalId, identifier);
+      }
+    })().catch((error) => console.warn('[ApprovalGate] could not recover launch notification', error));
+
     return () => {
+      cancelled = true;
       removeNotificationSubscription(recv);
       removeNotificationSubscription(tap);
     };

@@ -13,7 +13,9 @@ import Svg, { Path } from 'react-native-svg';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import {
+  DEFAULT_SERVER_PRESET_ID,
   SERVER_PRESETS,
+  type ServerPreset,
   isValidServerUrl,
   normalizeServerUrl,
   setServerUrl,
@@ -22,7 +24,7 @@ import { useApprovalTheme, palette, radii, spacing, type } from '../../theme';
 import { Spinner } from '../../components/Spinner';
 import { haptic } from '../../lib/motion';
 
-type Selection = 'us' | 'eu' | 'custom';
+type Selection = ServerPreset['id'] | 'custom';
 
 interface Props {
   initialUrl?: string | null;
@@ -30,7 +32,7 @@ interface Props {
 }
 
 function detectInitialSelection(initialUrl: string | null | undefined): Selection {
-  if (!initialUrl) return 'us';
+  if (!initialUrl) return DEFAULT_SERVER_PRESET_ID;
   const matched = SERVER_PRESETS.find((p) => p.url === initialUrl);
   return matched ? matched.id : 'custom';
 }
@@ -120,7 +122,7 @@ export function ServerSelectScreen({ initialUrl, onSelected }: Props) {
                 { color: theme.textMd, marginTop: spacing[2] },
               ]}
             >
-              Pick the Breeze region you sign in to.
+              Choose the Breeze server you sign in to.
             </Text>
           </View>
 

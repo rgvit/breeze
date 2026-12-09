@@ -46,6 +46,12 @@ module.exports = ({ config }) => {
 
   return {
     ...config,
+    ...(process.env.BREEZE_ANDROID_GOOGLE_SERVICES_FILE && {
+      android: {
+        ...config.android,
+        googleServicesFile: process.env.BREEZE_ANDROID_GOOGLE_SERVICES_FILE,
+      },
+    }),
     ios: {
       ...config.ios,
       associatedDomains: resolveAssociatedDomains(

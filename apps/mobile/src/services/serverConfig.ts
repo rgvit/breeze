@@ -3,15 +3,29 @@ import * as SecureStore from 'expo-secure-store';
 const SERVER_URL_KEY = 'breeze_server_url';
 
 export interface ServerPreset {
-  id: 'us' | 'eu' | 'custom';
+  id: 'rgvit' | 'us' | 'eu';
   label: string;
   url: string;
 }
 
-export const SERVER_PRESETS: ReadonlyArray<ServerPreset> = [
+const HOSTED_PRESETS: ReadonlyArray<ServerPreset> = [
   { id: 'us', label: 'United States', url: 'https://us.2breeze.app' },
   { id: 'eu', label: 'Europe', url: 'https://eu.2breeze.app' },
 ];
+
+const configuredServerUrl = normalizeServerUrl(process.env.EXPO_PUBLIC_API_URL ?? '');
+const configuredPreset: ServerPreset | undefined = configuredServerUrl
+  ? HOSTED_PRESETS.find((preset) => preset.url === configuredServerUrl) ?? {
+      id: 'rgvit',
+      label: 'RGV IT Breeze',
+      url: configuredServerUrl,
+    }
+  : undefined;
+
+export const SERVER_PRESETS: ReadonlyArray<ServerPreset> = configuredPreset?.id === 'rgvit'
+  ? [configuredPreset, ...HOSTED_PRESETS]
+  : HOSTED_PRESETS;
+export const DEFAULT_SERVER_PRESET_ID = configuredPreset?.id ?? 'us';
 
 export function normalizeServerUrl(input: string): string {
   return input.trim().replace(/\/+$/, '');

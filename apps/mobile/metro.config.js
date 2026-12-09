@@ -6,6 +6,7 @@
 // we pin nodeModulesPaths to both the project and workspace roots and tell
 // Metro to watch the workspace root.
 const path = require('path');
+const { getDefaultConfig } = require('expo/metro-config');
 const { getSentryExpoConfig } = require('@sentry/react-native/metro');
 
 const projectRoot = __dirname;
@@ -19,7 +20,9 @@ const workspaceRoot = path.resolve(projectRoot, '../..');
 // success, which is the same class of problem as shipping without a DSN.
 // Same signature as `getDefaultConfig(projectRoot, options)`; every override
 // below still applies because it returns a plain Metro config object.
-const config = getSentryExpoConfig(projectRoot);
+const config = process.env.EXPO_PUBLIC_RGVIT_TELEMETRY === '1'
+  ? getSentryExpoConfig(projectRoot)
+  : getDefaultConfig(projectRoot);
 
 config.watchFolders = [workspaceRoot];
 

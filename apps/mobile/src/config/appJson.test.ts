@@ -66,9 +66,11 @@ describe('app.json iOS scene lifecycle (iOS 27 launch requirement)', () => {
 // Wisp W06: nudges carry `breeze://wisp/thread/:id` deep links. The scheme is
 // registered so the OS owns it; taps route from the push `data` this wave (no
 // Linking listener yet).
-describe('app.json URL scheme (Wisp W06)', () => {
-  it('registers the breeze:// scheme', () => {
-    expect(expo.scheme).toBe('breeze');
+describe('RGV IT Android identity', () => {
+  it('uses a separate package and URL scheme for side-by-side installation', () => {
+    expect(expo.name).toBe('RGV IT Breeze');
+    expect(expo.android.package).toBe('net.rgvit.breeze');
+    expect(expo.scheme).toBe('rgvitbreeze');
   });
 });
 
