@@ -10,7 +10,7 @@ The Android app ID is `net.rgvit.breeze` and the URL scheme is `rgvitbreeze`. Th
 - Run `pnpm --filter 'breeze-mobile...' install --frozen-lockfile` from the repository root.
 - Set `EXPO_PUBLIC_API_URL` to the production Breeze HTTPS origin. Set `BREEZE_ANDROID_GOOGLE_SERVICES_FILE` to the absolute path of the matching Android `google-services.json` kept outside the repository. Expo copies this file into its ignored native build directory. Expo should not receive the Firebase Admin SDK service account.
 - For the private release set `BREEZE_MOBILE_RELEASE=1`, `BREEZE_MOBILE_ALLOW_NO_SENTRY=1`, `EXPO_PUBLIC_RGVIT_TELEMETRY=0`, `SENTRY_DISABLE_AUTO_UPLOAD=true`, and `EXPO_NO_TELEMETRY=1`. Leave the Sentry DSN and PostHog key and host unset. The fork has no upstream Sentry upload plugin. Runtime reporting requires a deliberate telemetry opt-in with project configuration.
-- Run `pnpm --filter breeze-mobile exec expo prebuild --platform android --no-install`. Regenerate with `--clean` if changing the native Expo configuration.
+- Run `pnpm --filter breeze-mobile exec expo prebuild --platform android --no-install`. Regenerate with `--clean` if changing the native Expo configuration. Clear `BREEZE_ANDROID_GOOGLE_SERVICES_FILE` after prebuild so Expo's embedded app configuration omits the workstation path. Gradle uses the copy in the generated native project.
 - From `apps/mobile/android`, set the upstream Gradle release signing properties through `ORG_GRADLE_PROJECT_BREEZE_UPLOAD_STORE_FILE`, `ORG_GRADLE_PROJECT_BREEZE_UPLOAD_STORE_PASSWORD`, `ORG_GRADLE_PROJECT_BREEZE_UPLOAD_KEY_ALIAS`, and `ORG_GRADLE_PROJECT_BREEZE_UPLOAD_KEY_PASSWORD`. Use the permanent release key and inject its password from protected storage for the build process. Keep the keystore and its backup outside the checkout. An off-machine backup needs a recovery copy of the password because a Windows CurrentUser DPAPI export is tied to its Windows profile.
 - Run `gradlew.bat :app:assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a` for ARM64 Android. The APK is generated under `app/build/outputs/apk/release`. Run `apksigner verify --print-certs` and compare its SHA-256 with the permanent signing certificate before distributing. Upstream Gradle falls back to debug signing if signing properties are absent.
 - Use `aapt2 dump badging`, `aapt2 dump xmltree --file AndroidManifest.xml`, and `aapt2 dump resources` to check the final app ID, variant, scheme, permissions, and FCM resource values. Check the resource output privately. It includes Android Firebase client identifiers.
@@ -25,7 +25,9 @@ For a deeply nested checkout, set `npm_config_virtual_store_dir_max_length=40` a
   "-Drgvit.androidProject=$($PWD.Path)" "-Drgvit.nativeBuildRoot=$nativeBuildRoot"
 ```
 
-The APK remains in the app's usual `app/build/outputs/apk/release` directory. Library outputs and CMake staging are generated under `$nativeBuildRoot`.
+The APK remains in the app's usual `app/build/outputs/apk/release` directory. CMake staging is generated under `$nativeBuildRoot`.
+
+If the Ninja bundled with Android CMake still rejects long generated JNI source paths, use Ninja `1.13.2` from its official Windows release in an isolated Android SDK. Keep a copy of the original `cmake/3.22.1/bin/ninja.exe` before replacing it. Windows long-path support must be enabled for Ninja to open those files.
 
 ## Server-side push review
 
