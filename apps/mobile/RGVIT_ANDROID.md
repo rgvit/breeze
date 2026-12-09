@@ -29,6 +29,12 @@ The APK remains in the app's usual `app/build/outputs/apk/release` directory. CM
 
 If the Ninja bundled with Android CMake still rejects long generated JNI source paths, use Ninja `1.13.2` from its official Windows release in an isolated Android SDK. Keep a copy of the original `cmake/3.22.1/bin/ninja.exe` before replacing it. Windows long-path support must be enabled for Ninja to open those files.
 
+### Hosted build with local signing
+
+To keep the signing key off a hosted runner, use the same toolchain and release environment for prebuild, then remove the `signingConfig` assignment from the generated release build type only. Run `:app:assembleRelease` for `arm64-v8a`. The generated `app-release-unsigned.apk` should fail `apksigner verify` until it is signed locally. The successful hosted build used JDK 17, two Gradle workers, a 3 GiB Java heap, and a 1.5 GiB Metaspace limit. The default Metaspace limit was too low for the in-process Kotlin compiler and Android lint on that runner.
+
+Transfer the unsigned APK through private storage and compare its SHA-256 against the runner's output. Apply `zipalign -P 16 4`, sign with `apksigner` and the permanent release key, and verify both the signature and alignment. Pass the keystore password through protected process input. The signing key and Firebase Admin SDK credential stay on the local machine during this build path.
+
 ## Server-side push review
 
 Stock v0.131.0 reads `FIREBASE_SERVICE_ACCOUNT` in the API process and accepts raw JSON or one-line base64 JSON. Its default Compose file does not map that setting into `api`. The API uses one Android Firebase sender. The existing iOS APNs settings are independent. Android registration tokens from a different Firebase sender project cannot receive messages from the RGV IT sender.
