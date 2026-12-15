@@ -30,6 +30,14 @@ describe('Blackpoint normalization', () => {
     expect(toEndpoint(asset({ lastSeenOn: '2026-10-01T13:00:00Z' })).lastSeenAt).toBeNull();
   });
 
+  it('keeps ambiguous or invalid vendor timestamps unknown instead of canonicalizing them', () => {
+    expect(toEndpoint(asset({ agentLastSeenOn: '2026-10-01T12:00:00' })).lastSeenAt).toBeNull();
+    expect(toEndpoint(asset({ agentLastSeenOn: '2026-02-30T12:00:00Z' })).lastSeenAt).toBeNull();
+    expect(hasAgentEvidence(asset({ agentVersion: '1.2.3', agentLastSeenOn: '2026-10-01' }))).toBe(false);
+    expect(toEndpoint(asset({ agentLastSeenOn: '2026-10-01T12:00:00-05:00' })).lastSeenAt)
+      .toEqual(new Date('2026-10-01T17:00:00Z'));
+  });
+
   it('uses no guessed severity or resolution timestamp; explicit resolution keeps the same ID', () => {
     const open = toDetection(group({ riskScore: 90 }), tenantId);
     const closed = toDetection(group({ status: 'RESOLVED', updated: '2026-10-01T12:00:00Z', riskScore: 90 }), tenantId);
