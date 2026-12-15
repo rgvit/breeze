@@ -59,15 +59,13 @@ export function toEndpoint(asset: BlackpointAsset): VendorEdrEndpoint {
   };
 }
 
-/** A group may contain many alerts. Only a one-alert group with an exact same-tenant
- * asset ID match is attributed; a representative alert cannot identify every target. */
-export function toDetection(group: BlackpointAlertGroup, tenant: string, managedAssetIds: ReadonlySet<string>): VendorEdrDetection {
-  const deviceId = group.alert?.deviceId;
-  const endpoint = group.alertCount === 1 && deviceId && managedAssetIds.has(deviceId)
-    ? blackpointId(tenant, deviceId) : null;
+/** A group may grow or contain many alerts. Breeze attribution is sticky, and the
+ * nested deviceId's relationship to the asset ID has not yet been established.
+ * Keep groups tenant-scoped until vendor semantics are verified. */
+export function toDetection(group: BlackpointAlertGroup, tenant: string): VendorEdrDetection {
   return {
     vendorDetectionId: blackpointId(tenant, group.id), vendorKind: 'alert', vendorTenantId: tenant,
-    vendorEndpointId: endpoint,
+    vendorEndpointId: null,
     // No documented risk-score to severity thresholds; preserve the original score.
     severity: 'unknown', vendorSeverity: group.riskScore == null ? null : String(group.riskScore),
     status: group.status === 'OPEN' ? 'open' : group.status === 'RESOLVED' ? 'resolved' : 'unknown',

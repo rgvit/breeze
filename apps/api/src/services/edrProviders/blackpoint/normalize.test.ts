@@ -31,19 +31,17 @@ describe('Blackpoint normalization', () => {
   });
 
   it('uses no guessed severity or resolution timestamp; explicit resolution keeps the same ID', () => {
-    const open = toDetection(group({ riskScore: 90 }), tenantId, new Set());
-    const closed = toDetection(group({ status: 'RESOLVED', updated: '2026-10-01T12:00:00Z', riskScore: 90 }), tenantId, new Set());
+    const open = toDetection(group({ riskScore: 90 }), tenantId);
+    const closed = toDetection(group({ status: 'RESOLVED', updated: '2026-10-01T12:00:00Z', riskScore: 90 }), tenantId);
     expect(open).toMatchObject({ status: 'open', severity: 'unknown', vendorSeverity: '90', resolvedAt: null });
     expect(closed).toMatchObject({ status: 'resolved', severity: 'unknown', resolvedAt: null, vendorDetectionId: open.vendorDetectionId });
-    expect(toDetection(group({ status: 'UNRECOGNIZED' }), tenantId, new Set()).status).toBe('unknown');
+    expect(toDetection(group({ status: 'UNRECOGNIZED' }), tenantId).status).toBe('unknown');
   });
 
-  it('attributes only an exact known managed asset in a single-alert group', () => {
+  it('keeps groups unattributed until device ID and group membership semantics are established', () => {
     const alert = { customerId: tenantId, deviceId: 'asset-1', ruleName: 'Synthetic alert rule' };
-    const known = new Set(['asset-1']);
-    expect(toDetection(group({ alert, alertCount: 1 }), tenantId, known).vendorEndpointId).toBe(blackpointId(tenantId, 'asset-1'));
-    expect(toDetection(group({ alert, alertCount: 2 }), tenantId, known).vendorEndpointId).toBeNull();
-    expect(toDetection(group({ alert, alertCount: 1 }), tenantId, new Set()).vendorEndpointId).toBeNull();
+    expect(toDetection(group({ alert, alertCount: 1 }), tenantId).vendorEndpointId).toBeNull();
+    expect(toDetection(group({ alert, alertCount: 2 }), tenantId).vendorEndpointId).toBeNull();
   });
 
   it('maps tenant names as suggestions only and strips unneeded fields', () => {

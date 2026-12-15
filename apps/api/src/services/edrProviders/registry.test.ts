@@ -44,8 +44,17 @@ describe('edr provider registry', () => {
   });
 
   it('registry keys are the pinned set and each adapter reports its own key', () => {
-    expect([...EDR_PROVIDER_KEYS]).toEqual(['bitdefender', 'emsisoft']);
+    expect([...EDR_PROVIDER_KEYS]).toEqual(['bitdefender', 'emsisoft', 'blackpoint']);
     for (const k of EDR_PROVIDER_KEYS) expect(getEdrProvider(k).key).toBe(k);
+  });
+
+  it('Blackpoint is read-only and does not supply installers or webhooks', () => {
+    const adapter = getEdrProvider('blackpoint');
+    expect(adapter.capabilities.actions).toEqual([]);
+    expect(adapter.performAction).toBeUndefined();
+    expect(adapter.capabilities.installer).toBe('none');
+    expect(adapter.capabilities.detectionDelivery).toBe('poll');
+    expect(adapter.verifyWebhook).toBeUndefined();
   });
 
   it('the import-free display labels match each adapter label (#8166)', () => {
