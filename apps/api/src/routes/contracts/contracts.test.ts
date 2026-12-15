@@ -56,6 +56,7 @@ vi.mock('../../services/contractTypes', () => ({
 // Mock auth middleware to inject a partner-scoped actor with contract perms.
 // Grants the request's resolved permissions carry. Mutated per-test so the
 // wave-6 (#3778) permission-evidence plumbing can be exercised end-to-end.
+let requestPrincipal = { kind: 'user_session' };
 const grantedPermissions: Array<{ resource: string; action: string }> = [
   { resource: 'contracts', action: 'read' },
   { resource: 'contracts', action: 'write' },
@@ -64,13 +65,14 @@ const grantedPermissions: Array<{ resource: string; action: string }> = [
 
 vi.mock('../../middleware/auth', () => ({
   authMiddleware: async (c: any, next: any) => {
-    c.set('auth', { user: { id: 'u1' }, partnerId: 'p1', orgId: null, scope: 'partner', accessibleOrgIds: null });
+    c.set('auth', { user: { id: 'u1' }, partnerId: 'p1', orgId: null, scope: 'partner', accessibleOrgIds: null, principal: requestPrincipal });
     // What requirePermission sets on a real request.
     c.set('permissions', { permissions: grantedPermissions, partnerId: 'p1', orgId: null, roleId: 'r1', scope: 'partner' });
     await next();
   },
   requireScope: () => async (_c: any, next: any) => next(),
-  requirePermission: () => async (_c: any, next: any) => next()
+  requirePermission: () => async (_c: any, next: any) => next(),
+  isInteractiveUserSession: (auth: any) => auth.principal?.kind === 'user_session',
 }));
 
 import { contractRoutes } from './index';
@@ -551,6 +553,48 @@ describe('contract generate route', () => {
     expect(body.data.invoiceId).toBe('inv-1');
     expect(svc.getContract).toHaveBeenCalledWith(CONTRACT_ID, expect.anything());
     expect(svc.generateDueInvoice).toHaveBeenCalledWith(CONTRACT_ID);
+  });
+
+  it('passes the explicitly selected billing date and technician to early generation, then audits it', async () => {
+    (svc.getContract as any).mockResolvedValue({ contract: { id: CONTRACT_ID, orgId: ORG_ID, name: 'Managed' } });
+    (svc.generateDueInvoice as any).mockResolvedValue({ generated: true, invoiceId: 'inv-early', autoIssue: false });
+    const res = await app().request(`/${CONTRACT_ID}/generate?earlyBillingAt=2026-12-20`, { method: 'POST' });
+    expect(res.status).toBe(200);
+    expect(svc.generateDueInvoice).toHaveBeenCalledWith(CONTRACT_ID, expect.any(Date), {
+      expectedBillingAt: '2026-12-20', actor: expect.objectContaining({ userId: 'u1', partnerId: 'p1' }),
+    });
+    expect(writeRouteAudit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      orgId: ORG_ID, action: 'contract.generate_early', resourceId: CONTRACT_ID,
+      details: { scheduledBillingAt: '2026-12-20', invoiceId: 'inv-early' },
+    }));
+  });
+
+  it.each(['bad-date', '2026-02-30', 'true', ''])('rejects malformed early billing date %s before authorization or writes', async (date) => {
+    const res = await app().request(`/${CONTRACT_ID}/generate?earlyBillingAt=${date}`, { method: 'POST' });
+    expect(res.status).toBe(400);
+    expect(svc.getContract).not.toHaveBeenCalled();
+    expect(svc.generateDueInvoice).not.toHaveBeenCalled();
+  });
+
+  it('refuses a machine principal even if it can manage contracts', async () => {
+    requestPrincipal = { kind: 'api_key' };
+    try {
+      const res = await app().request(`/${CONTRACT_ID}/generate?earlyBillingAt=2026-12-20`, { method: 'POST' });
+      expect(res.status).toBe(403);
+      expect((await res.json()).code).toBe('EARLY_GENERATION_FORBIDDEN');
+      expect(svc.getContract).not.toHaveBeenCalled();
+      expect(svc.generateDueInvoice).not.toHaveBeenCalled();
+    } finally {
+      requestPrincipal = { kind: 'user_session' };
+    }
+  });
+
+  it('does not generate or audit an early invoice when the caller cannot access the contract', async () => {
+    (svc.getContract as any).mockRejectedValue(new ContractServiceError('Contract not found', 404, 'CONTRACT_NOT_FOUND'));
+    const res = await app().request(`/${CONTRACT_ID}/generate?earlyBillingAt=2026-12-20`, { method: 'POST' });
+    expect(res.status).toBe(404);
+    expect(svc.generateDueInvoice).not.toHaveBeenCalled();
+    expect(writeRouteAudit).not.toHaveBeenCalled();
   });
 
   it('POST /:id/generate returns overages verbatim (#3205 W04)', async () => {

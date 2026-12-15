@@ -1,10 +1,11 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import ContractDetail from './ContractDetail';
 import * as contractsApi from '../../lib/api/contracts';
 import type { ContractDetail as ContractDetailData } from '../../lib/api/contracts';
 import { navigateTo } from '@/lib/navigation';
+import { formatDate } from '../billing/invoiceTypes';
 
 // Post-merge review #10 (multi-currency wave 3, #3775): a catalog line with no
 // price in the contract's currency is still billed — at the contract line's
@@ -33,6 +34,7 @@ vi.mock('../../lib/api/contracts', async (importOriginal) => {
     contractTransition: vi.fn(),
     generateContractInvoice: vi.fn(),
     getContractEstimate: vi.fn(),
+    listContractHourPeriods: vi.fn(),
   };
 });
 
@@ -64,11 +66,16 @@ const detail: ContractDetailData = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-15T23:59:59Z'));
   state.permissions = [{ resource: 'contracts', action: 'manage' }];
   (contractsApi.getContractEstimate as ReturnType<typeof vi.fn>).mockResolvedValue(
     resp({ data: { currencyCode: 'EUR', periodTotal: '80.00', lines: [], uncoveredDevices: null, overages: [] } }),
   );
+  vi.mocked(contractsApi.listContractHourPeriods).mockResolvedValue(resp({ data: { items: [], nextCursor: null } }));
 });
+
+afterEach(() => vi.useRealTimers());
 
 describe('ContractDetail — generate now surfaces price-book gaps', () => {
   it('warns with the affected lines + currency when the API reports priceBookGaps, then navigates', async () => {
@@ -101,8 +108,112 @@ describe('ContractDetail — generate now surfaces price-book gaps', () => {
     fireEvent.click(await screen.findByTestId('generate-now-btn'));
 
     await waitFor(() => expect(navigateTo).toHaveBeenCalledWith('/billing/invoices/inv-1'));
+    expect(contractsApi.generateContractInvoice).toHaveBeenCalledWith('ct-1');
     expect(showToast).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'warning' }));
     expect(showToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'success' }));
+  });
+});
+
+describe('ContractDetail — generate early', () => {
+  const billingAt = '2026-12-20';
+  function upcoming(overrides: Partial<ContractDetailData['contract']> = {}): ContractDetailData {
+    return { ...detail, contract: { ...detail.contract, autoIssue: true, nextBillingAt: billingAt, ...overrides } };
+  }
+
+  it('requires explicit confirmation naming the period and possible early issue/payment effects', async () => {
+    const upcomingDetail = upcoming();
+    upcomingDetail.lines = [...upcomingDetail.lines, {
+      ...upcomingDetail.lines[0]!, id: 'manual-1', lineType: 'manual', manualQuantity: '3',
+    }];
+    vi.mocked(contractsApi.generateContractInvoice).mockResolvedValue(resp({
+      data: { generated: true, invoiceId: 'inv-early', autoIssue: true, priceBookGaps: [] },
+    }));
+    render(<ContractDetail detail={upcomingDetail} onChanged={vi.fn()} />);
+    expect(screen.queryByTestId('generate-now-btn')).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByTestId('generate-early-btn'));
+    const dialog = await screen.findByTestId('generate-early-dialog');
+    expect(dialog).toHaveTextContent(formatDate(billingAt));
+    expect(dialog).toHaveTextContent(/payment terms are based on today/i);
+    expect(dialog).toHaveTextContent(/automatic payment/i);
+    expect(contractsApi.generateContractInvoice).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('generate-early-confirm'));
+    await waitFor(() => expect(contractsApi.generateContractInvoice).toHaveBeenCalledWith('ct-1', billingAt));
+    await waitFor(() => expect(navigateTo).toHaveBeenCalledWith('/billing/invoices/inv-early'));
+    expect(contractsApi.generateContractInvoice).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancelling the confirmation generates nothing', async () => {
+    render(<ContractDetail detail={upcoming()} onChanged={vi.fn()} />);
+    fireEvent.click(await screen.findByTestId('generate-early-btn'));
+    await screen.findByTestId('generate-early-dialog');
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByTestId('generate-early-dialog')).not.toBeInTheDocument());
+    expect(contractsApi.generateContractInvoice).not.toHaveBeenCalled();
+  });
+
+  it('submits the originally confirmed date if the next billing date changes while open', async () => {
+    vi.mocked(contractsApi.generateContractInvoice).mockResolvedValue(new Response(JSON.stringify({
+      error: 'The next billing date has changed. Refresh the contract before generating an invoice.',
+      code: 'BILLING_DATE_CHANGED',
+    }), { status: 409, headers: { 'Content-Type': 'application/json' } }));
+    const onChanged = vi.fn();
+    const { rerender } = render(<ContractDetail detail={upcoming()} onChanged={onChanged} />);
+    fireEvent.click(await screen.findByTestId('generate-early-btn'));
+    await screen.findByTestId('generate-early-dialog');
+    rerender(<ContractDetail detail={upcoming({ nextBillingAt: '2027-01-20' })} onChanged={onChanged} />);
+    expect(screen.getByTestId('generate-early-dialog')).toHaveTextContent(formatDate(billingAt));
+    fireEvent.click(screen.getByTestId('generate-early-confirm'));
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(contractsApi.generateContractInvoice).toHaveBeenCalledExactlyOnceWith('ct-1', billingAt);
+    expect(showToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+    expect(showToast).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'success' }));
+    expect(navigateTo).not.toHaveBeenCalled();
+  });
+
+  it('closes the confirmation when the viewed contract changes', async () => {
+    const { rerender } = render(<ContractDetail detail={upcoming()} onChanged={vi.fn()} />);
+    fireEvent.click(await screen.findByTestId('generate-early-btn'));
+    await screen.findByTestId('generate-early-dialog');
+    rerender(<ContractDetail detail={upcoming({ id: 'other-contract' })} onChanged={vi.fn()} />);
+    await waitFor(() => expect(screen.queryByTestId('generate-early-dialog')).not.toBeInTheDocument());
+    rerender(<ContractDetail detail={upcoming()} onChanged={vi.fn()} />);
+    expect(screen.queryByTestId('generate-early-dialog')).not.toBeInTheDocument();
+    expect(contractsApi.generateContractInvoice).not.toHaveBeenCalled();
+  });
+
+  it('is available at the 14-calendar-day UTC boundary', async () => {
+    render(<ContractDetail detail={upcoming({ nextBillingAt: '2026-12-29' })} onChanged={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('contract-estimate-stat')).not.toHaveTextContent('—'));
+    expect(screen.getByTestId('generate-early-btn')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['arrears', upcoming({ billingTiming: 'arrears' })],
+    ['ended term', upcoming({ endDate: '2027-01-01' })],
+    ['due today', upcoming({ nextBillingAt: '2026-12-15' })],
+    ['overdue', upcoming({ nextBillingAt: '2026-12-14' })],
+    ['more than 14 calendar days away', upcoming({ nextBillingAt: '2026-12-30' })],
+    ['no billing date', upcoming({ nextBillingAt: null })],
+    ['paused', upcoming({ status: 'paused' })],
+    ['no lines', { ...upcoming(), lines: [] }],
+    ['hour blocks', { ...upcoming(), lines: [...detail.lines, { ...detail.lines[0]!, id: 'block-1', lineType: 'hour_block' as const }] }],
+    ['retired hour blocks', { ...upcoming(), lines: [...detail.lines, { ...detail.lines[0]!, id: 'block-2', lineType: 'hour_block' as const, hourBlockRetiredAt: '2026-11-30' }] }],
+    ['device quantity', { ...upcoming(), lines: [{ ...detail.lines[0]!, lineType: 'per_device' as const }] }],
+    ['seat quantity', { ...upcoming(), lines: [{ ...detail.lines[0]!, lineType: 'per_seat' as const }] }],
+    ['site-scoped partial read', { ...upcoming(), periods: null, linesFilteredBySiteScope: true }],
+  ] satisfies Array<[string, ContractDetailData]>)('hides early generation for %s', async (_label, testDetail) => {
+    render(<ContractDetail detail={testDetail} onChanged={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('contract-estimate-stat')).not.toHaveTextContent('—'));
+    expect(screen.queryByTestId('generate-early-btn')).not.toBeInTheDocument();
+  });
+
+  it('requires contract management permission', async () => {
+    state.permissions = [{ resource: 'contracts', action: 'write' }];
+    render(<ContractDetail detail={upcoming()} onChanged={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('contract-estimate-stat')).not.toHaveTextContent('—'));
+    expect(screen.queryByTestId('generate-early-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('generate-now-btn')).not.toBeInTheDocument();
   });
 });
 

@@ -397,6 +397,48 @@ describe('contractService generation', () => {
     expect(periods[0]!.invoiceId).toBe(res.invoiceId);
   });
 
+  it('generates one early invoice for the upcoming period, then the due-day sweep skips it', async () => {
+    const { actor, orgId } = await seedOrgWithUser();
+    const earlyAt = new Date('2026-12-15T08:00:00Z');
+    const scheduledAt = new Date('2026-12-20T08:00:00Z');
+    const c = await withSystemDbAccessContext(() => createContract({
+      orgId, name: 'Early invoice', billingTiming: 'advance', intervalMonths: 1,
+      startDate: '2026-12-20', autoIssue: false,
+    }, actor));
+    await withSystemDbAccessContext(() => addContractLineToContract(c.id, {
+      lineType: 'manual', description: 'Backup', unitPrice: '10.00', manualQuantity: '5', taxable: false,
+    }, actor));
+    await withSystemDbAccessContext(() => activateContract(c.id, actor, earlyAt));
+
+    const normal = await withSystemDbAccessContext(() => generateDueInvoice(c.id, earlyAt));
+    expect(normal.skipped).toBe('not_due');
+    const early = { expectedBillingAt: '2026-12-20', actor: { ...actor, permissions: new Set(['contracts:manage']) } };
+    // Two concurrent confirmations must not create a second invoice or bill January early.
+    const outcomes = await Promise.allSettled([
+      withSystemDbAccessContext(() => generateDueInvoice(c.id, earlyAt, early)),
+      withSystemDbAccessContext(() => generateDueInvoice(c.id, earlyAt, early)),
+    ]);
+    const winners = outcomes.filter((r) => r.status === 'fulfilled' && r.value.generated);
+    const losers = outcomes.filter((r) => r.status === 'rejected');
+    expect(winners).toHaveLength(1);
+    expect(losers).toHaveLength(1);
+    expect(losers[0]).toMatchObject({ reason: { code: 'BILLING_DATE_CHANGED' } });
+
+    const dueDay = await withSystemDbAccessContext(() => generateDueInvoice(c.id, scheduledAt));
+    expect(dueDay).toMatchObject({ generated: false, skipped: 'not_due' });
+    const periods = await withSystemDbAccessContext(() =>
+      db.select().from(contractBillingPeriods).where(eq(contractBillingPeriods.contractId, c.id)));
+    expect(periods).toHaveLength(1);
+    expect(periods[0]).toMatchObject({ periodStart: '2026-12-20', periodEnd: '2027-01-20' });
+    const rows = await withSystemDbAccessContext(() =>
+      db.select().from(invoices).where(eq(invoices.orgId, orgId)));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ id: periods[0]!.invoiceId, status: 'draft', total: '50.00' });
+    const [header] = await withSystemDbAccessContext(() =>
+      db.select().from(contracts).where(eq(contracts.id, c.id)));
+    expect(header).toMatchObject({ startDate: '2026-12-20', nextBillingAt: '2027-01-20', status: 'active' });
+  });
+
   it('skips with already_billed when the period was already claimed (race loser)', async () => {
     const { actor, orgId } = await seedOrgWithUser();
     const c = await withSystemDbAccessContext(() => createContract({

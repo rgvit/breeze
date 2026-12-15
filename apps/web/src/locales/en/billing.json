@@ -114,6 +114,7 @@
       },
       "actions": {
         "generateInvoiceNow": "Generate invoice now",
+        "generateInvoiceEarly": "Generate invoice early",
         "deleteDraft": "Delete draft"
       },
       "errors": {
@@ -145,6 +146,10 @@
           "expired": "No invoice generated — this contract has expired.",
           "unknown": "No invoice was generated for this contract."
         }
+      },
+      "earlyConfirm": {
+        "title": "Generate this invoice early?",
+        "message": "Generate the invoice for the billing period starting {{date}}. The billing period and recurring schedule stay the same. If issued today, the invoice date and payment terms are based on today. Auto-issue may send the invoice, sync it to accounting, or trigger automatic payment according to the payment settings."
       },
       "cancelConfirm": {
         "title": "Cancel this contract?",
