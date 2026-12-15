@@ -90,6 +90,9 @@ export type ContractServiceErrorCode =
   | 'LINE_NOT_FOUND'
   | 'ALREADY_BILLED'
   | 'NOTHING_DUE'
+  | 'EARLY_GENERATION_FORBIDDEN'
+  | 'EARLY_GENERATION_NOT_ALLOWED'
+  | 'BILLING_DATE_CHANGED'
   // ---- Multi-currency wave 6 (#3778): ACTIVE-contract currency restamp ----
   // The caller did not pass confirmActiveChange on a non-draft contract.
   | 'ACTIVE_CHANGE_CONFIRMATION_REQUIRED'

@@ -114,6 +114,7 @@
       },
       "actions": {
         "generateInvoiceNow": "Gerar fatura agora",
+        "generateInvoiceEarly": "Gerar fatura antecipadamente",
         "deleteDraft": "Excluir rascunho"
       },
       "errors": {
@@ -145,6 +146,10 @@
           "expired": "Nenhuma fatura gerada — este contrato expirou.",
           "unknown": "Nenhuma fatura foi gerada para este contrato."
         }
+      },
+      "earlyConfirm": {
+        "title": "Gerar esta fatura antecipadamente?",
+        "message": "Gere a fatura do período de faturamento que começa em {{date}}. O período de faturamento e a programação recorrente permanecem os mesmos. Se a fatura for emitida hoje, a data da fatura e os prazos de pagamento serão calculados com base na data de hoje. A emissão automática pode enviar a fatura, sincronizá-la com a contabilidade ou acionar o pagamento automático de acordo com as configurações de pagamento."
       },
       "cancelConfirm": {
         "title": "Cancelar este contrato?",

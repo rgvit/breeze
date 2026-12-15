@@ -114,6 +114,7 @@
       },
       "actions": {
         "generateInvoiceNow": "Générer une facture maintenant",
+        "generateInvoiceEarly": "Générer la facture à l’avance",
         "deleteDraft": "Supprimer le brouillon"
       },
       "errors": {
@@ -145,6 +146,10 @@
           "expired": "Aucune facture générée : ce contrat est expiré.",
           "unknown": "Aucune facture n’a été générée pour ce contrat."
         }
+      },
+      "earlyConfirm": {
+        "title": "Générer cette facture à l’avance?",
+        "message": "Générez la facture pour la période de facturation qui commence le {{date}}. La période de facturation et le calendrier de facturation récurrente demeurent inchangés. Si la facture est émise aujourd’hui, sa date et les modalités de paiement sont calculées à partir d’aujourd’hui. L’émission automatique peut envoyer la facture, la synchroniser avec la comptabilité ou déclencher le paiement automatique selon les paramètres de paiement."
       },
       "cancelConfirm": {
         "title": "Annuler ce contrat ?",

@@ -114,6 +114,7 @@
       },
       "actions": {
         "generateInvoiceNow": "Jetzt Rechnung erstellen",
+        "generateInvoiceEarly": "Rechnung vorzeitig erstellen",
         "deleteDraft": "Entwurf löschen"
       },
       "errors": {
@@ -145,6 +146,10 @@
           "expired": "Keine Rechnung erstellt – dieser Vertrag ist abgelaufen.",
           "unknown": "Für diesen Vertrag wurde keine Rechnung erstellt."
         }
+      },
+      "earlyConfirm": {
+        "title": "Diese Rechnung vorzeitig erstellen?",
+        "message": "Erstellen Sie die Rechnung für den Abrechnungszeitraum ab {{date}}. Der Abrechnungszeitraum und der wiederkehrende Zeitplan bleiben unverändert. Bei einer heutigen Ausstellung basieren das Rechnungsdatum und die Zahlungsfristen auf dem heutigen Datum. Die automatische Ausstellung kann die Rechnung versenden, mit der Buchhaltung synchronisieren oder je nach Zahlungseinstellungen eine automatische Zahlung auslösen."
       },
       "cancelConfirm": {
         "title": "Diesen Vertrag kündigen?",

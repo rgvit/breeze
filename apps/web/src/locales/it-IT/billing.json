@@ -114,6 +114,7 @@
       },
       "actions": {
         "generateInvoiceNow": "Genera fattura ora",
+        "generateInvoiceEarly": "Genera fattura in anticipo",
         "deleteDraft": "Elimina bozza"
       },
       "errors": {
@@ -145,6 +146,10 @@
           "expired": "Nessuna fattura generata: questo contratto è scaduto.",
           "unknown": "Non è stata generata alcuna fattura per questo contratto."
         }
+      },
+      "earlyConfirm": {
+        "title": "Generare questa fattura in anticipo?",
+        "message": "Genera la fattura per il periodo di fatturazione che inizia il {{date}}. Il periodo di fatturazione e il calendario ricorrente restano invariati. Se viene emessa oggi, la data della fattura e le scadenze di pagamento si basano sulla data odierna. L’emissione automatica può inviare la fattura, sincronizzarla con la contabilità o attivare il pagamento automatico in base alle impostazioni di pagamento."
       },
       "cancelConfirm": {
         "title": "Annullare questo contratto?",
