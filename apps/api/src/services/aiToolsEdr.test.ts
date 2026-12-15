@@ -16,12 +16,18 @@ vi.mock('./edrProviders/read', async () => {
   };
 });
 
+vi.mock('./edrProviders/devicePosture', async () => {
+  const actual = await vi.importActual<typeof import('./edrProviders/devicePosture')>('./edrProviders/devicePosture');
+  return { ...actual, getDeviceEdrPosture: vi.fn() };
+});
+
 import { aiTools } from './aiTools';
 import { registerEdrTools } from './aiToolsEdr';
 import { toolInputSchemas } from './aiToolSchemas';
 import { TOOL_TIERS } from './aiAgentSdkTools';
 import { TOOL_PERMISSIONS } from './aiGuardrails';
 import { EdrReadError, listEdrDetections, getEdrStatus } from './edrProviders/read';
+import { getDeviceEdrPosture } from './edrProviders/devicePosture';
 import type { AuthContext } from '../middleware/auth';
 import type { AiTool } from './aiTools';
 
@@ -56,9 +62,9 @@ describe('EDR AI tools — registration', () => {
     });
   }
 
-  it('list_edr_detections declares deviceId as a device arg; get_edr_status declares none', () => {
+  it('both read tools declare deviceId as a device arg', () => {
     expect(aiTools.get('list_edr_detections')!.deviceArgs).toEqual(['deviceId']);
-    expect(aiTools.get('get_edr_status')!.deviceArgs).toBeUndefined();
+    expect(aiTools.get('get_edr_status')!.deviceArgs).toEqual(['deviceId']);
   });
 
   it('descriptions state the coverage semantics', () => {
@@ -72,6 +78,11 @@ describe('EDR AI tools — schemas', () => {
   it('accepts {} for both tools', () => {
     expect(list().safeParse({}).success).toBe(true);
     expect(toolInputSchemas['get_edr_status']!.safeParse({}).success).toBe(true);
+  });
+  it('validates an optional deviceId on get_edr_status', () => {
+    const schema = toolInputSchemas.get_edr_status!;
+    expect(schema.safeParse({ deviceId: '33333333-3333-4333-8333-333333333333' }).success).toBe(true);
+    expect(schema.safeParse({ deviceId: 'not-a-uuid' }).success).toBe(false);
   });
   it('rejects limit 1000 and an unknown severity', () => {
     expect(list().safeParse({ limit: 1000 }).success).toBe(false);
@@ -116,6 +127,19 @@ describe('EDR AI tools — handlers', () => {
     mockStatus.mockResolvedValue({ providers: [], coverage: COVERAGE });
     const parsed = JSON.parse(await handlerFor('get_edr_status')({}, makeAuth()));
     expect(parsed.providers).toEqual([]);
+    expect(parsed.coverage).toEqual(COVERAGE);
+    expect(parsed).not.toHaveProperty('devicePosture');
+    expect(getDeviceEdrPosture).not.toHaveBeenCalled();
+  });
+
+  it('get_edr_status adds only explicit device posture and labels the aggregate scope', async () => {
+    mockStatus.mockResolvedValue({ providers: [], coverage: COVERAGE });
+    vi.mocked(getDeviceEdrPosture).mockResolvedValue({ endpoints: [], truncated: false });
+    const deviceId = '33333333-3333-4333-8333-333333333333';
+    const parsed = JSON.parse(await handlerFor('get_edr_status')({ deviceId }, makeAuth()));
+    expect(getDeviceEdrPosture).toHaveBeenCalledWith(expect.objectContaining({ allowedDeviceIds: null }), { orgId: undefined, deviceId });
+    expect(parsed.devicePosture).toEqual({ endpoints: [], truncated: false });
+    expect(parsed.devicePostureNote).toMatch(/not evidence of missing protection/);
     expect(parsed.coverage).toEqual(COVERAGE);
   });
 

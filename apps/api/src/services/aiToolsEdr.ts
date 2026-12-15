@@ -4,7 +4,7 @@
  * the caller's site scope -> the shared read model in `edrProviders/read.ts`
  * (the same one behind `GET /edr/detections` and `GET /edr/status`) -> JSON.
  *
- * - get_edr_status (Tier 1): providers, sync health and coverage
+ * - get_edr_status (Tier 1): providers, sync health and coverage; optional device posture
  * - list_edr_detections (Tier 1): detections with filters, plus coverage
  *
  * - edr_endpoint_action (base Tier 3; scan Tier 2): isolate / release / scan
@@ -16,7 +16,8 @@
  * Vendor strings on detection rows (title, threatName, filePath, processName,
  * category) are attacker-influenced and are fenced in `aiToolOutput.ts`
  * (`RAW_TEXT_FIELDS_BY_TOOL`). `get_edr_status` carries only Breeze-generated
- * text (static provider labels and coverage notes), so it is not fenced.
+ * text (static provider labels and coverage notes), typed posture booleans,
+ * and strictly validated timestamps/version numbers, so it is not fenced.
  */
 
 import type { EdrSeverity } from '@breeze/shared';
@@ -39,6 +40,7 @@ import { db, runOutsideDbContext } from '../db';
 import { edrConnections, edrTenants } from '../db/schema';
 import { isGateFailure, requireEdrPartnerAdmin } from '../routes/edr/access';
 import { enqueueEdrSync } from '../jobs/edrProviderSync';
+import { canReadDevicePosture, getDeviceEdrPosture } from './edrProviders/devicePosture';
 
 const DEFAULT_LIMIT = 25;
 /** MITRE ATT&CK technique / sub-technique id, e.g. T1059 or T1059.001. */
@@ -92,23 +94,35 @@ export function registerEdrTools(aiTools: Map<string, AiTool>): void {
   registerTool({
     tier: 1,
     domain: 'integrations',
-    searchHint: 'EDR provider status, sync health and detection coverage across connected vendors',
+    searchHint: 'EDR provider status, sync health and detection coverage across connected vendors, Blackpoint endpoint heartbeat and posture',
+    deviceArgs: ['deviceId'],
     definition: {
       name: 'get_edr_status',
       description:
-        'Get EDR provider status: connections, endpoints, open detections and sync health, with coverage. Huntress/SentinelOne integrations are listed under integrations and count as EDR coverage. Partial coverage means data may be missing or stale.',
+        'Get EDR provider status: connections, endpoints, open detections and sync health, with coverage. Huntress/SentinelOne integrations are listed under integrations and count as EDR coverage. Partial coverage means data may be missing or stale. With optional deviceId, also return linked Blackpoint endpoint posture observations (not a live Defender or agent health check).',
       input_schema: {
         type: 'object' as const,
         properties: {
           orgId: { type: 'string', description: 'Optional org UUID for partner/system scope' },
+          deviceId: { type: 'string', description: 'Optional Breeze device UUID for linked Blackpoint posture observations' },
         },
       },
     },
     handler: async (input, auth) => {
       try {
         const { scope } = await resolveScope(auth);
-        const summary = await getEdrStatus(scope, { orgId: input.orgId as string | undefined });
-        return JSON.stringify({ providers: summary.providers, integrations: summary.integrations ?? [], coverage: summary.coverage });
+        const orgId = input.orgId as string | undefined;
+        const deviceId = typeof input.deviceId === 'string' && input.deviceId ? input.deviceId : undefined;
+        if (deviceId && !canReadDevicePosture(scope, deviceId)) {
+          return JSON.stringify({ providers: [], integrations: [], devicePosture: { endpoints: [], truncated: false },
+            scopeNote: SITE_SCOPE_EMPTY_NOTE, coverage: { orgsWithEdr: 0, partial: true, notes: [SITE_SCOPE_EMPTY_NOTE] } });
+        }
+        const summary = await getEdrStatus(scope, { orgId });
+        const result = { providers: summary.providers, integrations: summary.integrations ?? [], coverage: summary.coverage };
+        if (!deviceId) return JSON.stringify(result);
+        const devicePosture = await getDeviceEdrPosture(scope, { orgId, deviceId });
+        return JSON.stringify({ ...result, devicePosture,
+          devicePostureNote: 'Provider totals above describe the existing organization/access scope, not this individual device. Blackpoint posture is vendor-reported, not a live Defender or agent health check. Recent means the API collection and source timestamps are no more than 24 hours old, not that each control was measured then. Null means unknown; stale or unknown observations do not establish current protection. No linked endpoint visible is not evidence of missing protection.' });
       } catch (err) {
         return readErrorResult(err);
       }

@@ -3200,6 +3200,7 @@ function declareBreezeSdkToolTemplates(): SdkTool[] {
       registryDescription('get_edr_status'),
       {
         orgId: uuid.optional(),
+        deviceId: uuid.optional(),
       },
       makeHandler('get_edr_status')
     ),

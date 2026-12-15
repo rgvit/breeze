@@ -1391,6 +1391,7 @@ export const toolInputSchemas: Record<string, z.ZodType> = {
 
   get_edr_status: z.object({
     orgId: uuid.optional(),
+    deviceId: uuid.optional(),
   }),
 
   list_edr_detections: z.object({

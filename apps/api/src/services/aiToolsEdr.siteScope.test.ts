@@ -11,10 +11,16 @@ vi.mock('./edrProviders/read', async () => {
   return { ...actual, listEdrDetections: vi.fn(), getEdrStatus: vi.fn() };
 });
 
+vi.mock('./edrProviders/devicePosture', async () => {
+  const actual = await vi.importActual<typeof import('./edrProviders/devicePosture')>('./edrProviders/devicePosture');
+  return { ...actual, getDeviceEdrPosture: vi.fn() };
+});
+
 import { db } from '../db';
 import { registerEdrTools } from './aiToolsEdr';
 import { listEdrDetections, getEdrStatus } from './edrProviders/read';
 import { edrSitePredicate } from './edrProviders/readScope';
+import { getDeviceEdrPosture } from './edrProviders/devicePosture';
 import type { AuthContext } from '../middleware/auth';
 import type { AiTool } from './aiTools';
 
@@ -131,5 +137,38 @@ describe('list_edr_detections — device-bound run (allowedDeviceIds, no site ax
     expect(out.detections).toEqual([]);
     expect(out.total).toBe(0);
     expect(out.scopeNote).toBeTruthy();
+  });
+});
+
+
+describe('get_edr_status — explicit device posture', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockDb.select.mockImplementation(() => ({
+      from: () => ({ where: () => Promise.resolve([{ id: 'd-siteA' }]) }),
+    }));
+    mockStatus.mockResolvedValue({ providers: [], coverage: COVERAGE });
+    vi.mocked(getDeviceEdrPosture).mockResolvedValue({ endpoints: [], truncated: false });
+  });
+
+  it('passes only the intersection of allowed-site devices and the frozen run set', async () => {
+    await handlerFor('get_edr_status')({ deviceId: 'd-siteA' },
+      makeAuth({ allowedSiteIds: ['site-A'], allowedDeviceIds: ['d-siteA', 'd-siteB'] }));
+    expect(getDeviceEdrPosture).toHaveBeenCalledWith(
+      expect.objectContaining({ allowedSiteIds: ['site-A'], allowedDeviceIds: ['d-siteA'] }),
+      { orgId: undefined, deviceId: 'd-siteA' },
+    );
+  });
+
+  it.each([
+    makeAuth({ allowedSiteIds: ['site-A'] }),
+    makeAuth({ allowedDeviceIds: [] }),
+    makeAuth({ allowedDeviceIds: ['d-siteA'] }),
+  ])('refuses an out-of-scope device before querying EDR posture or status', async (auth) => {
+    const out = JSON.parse(await handlerFor('get_edr_status')({ deviceId: 'd-siteB' }, auth));
+    expect(getDeviceEdrPosture).not.toHaveBeenCalled();
+    expect(mockStatus).not.toHaveBeenCalled();
+    expect(out.devicePosture).toEqual({ endpoints: [], truncated: false });
+    expect(out.coverage.partial).toBe(true);
   });
 });
