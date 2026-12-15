@@ -114,6 +114,7 @@
       },
       "actions": {
         "generateInvoiceNow": "Generar factura ahora",
+        "generateInvoiceEarly": "Generar factura por adelantado",
         "deleteDraft": "Eliminar borrador"
       },
       "errors": {
@@ -145,6 +146,10 @@
           "expired": "No se generó ninguna factura: este contrato venció.",
           "unknown": "No se generó ninguna factura para este contrato."
         }
+      },
+      "earlyConfirm": {
+        "title": "¿Generar esta factura por adelantado?",
+        "message": "Genera la factura del período de facturación que comienza el {{date}}. El período de facturación y el calendario recurrente no cambian. Si se emite hoy, la fecha de la factura y los plazos de pago se calculan a partir de hoy. La emisión automática puede enviar la factura, sincronizarla con contabilidad o activar el pago automático según la configuración de pagos."
       },
       "cancelConfirm": {
         "title": "¿Cancelar este contrato?",

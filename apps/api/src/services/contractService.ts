@@ -18,7 +18,7 @@ import {
 } from '@breeze/shared';
 import type { NewContractSpec } from './quoteToContract';
 import { computeOpenHourBlockPeriod } from './contractHourBlockEstimate';
-import { periodIndexFor, nextBillingDate, isExpired, todayISO, firstUnclaimedPeriodStart, advancePastClaimed, billingRunPeriods, isAutoRenewing, pointerPastClaimed } from './contractMath';
+import { addDaysISO, periodIndexFor, nextBillingDate, isExpired, todayISO, firstUnclaimedPeriodStart, advancePastClaimed, billingRunPeriods, isAutoRenewing, pointerPastClaimed } from './contractMath';
 import { emitContractEvent } from './contractEvents';
 import { rebaseUnmaterializedDeliverables } from './serviceDeliverableService';
 import { readOrgStampingDefaults, OrgCurrencyServiceError, type DbExecutor as OrgLockExecutor } from './orgCurrencyCore';
@@ -2239,8 +2239,20 @@ async function retireLiveHourBlocks(contractId: string): Promise<void> {
     ));
 }
 
+/** Explicit, date-bound request from the interactive contract generate route.
+ * The worker and AI due-invoice path never supply this option. Limit early
+ * generation to fixed, open-ended advance contracts; variable quantities and
+ * hour-block period settlement must stay on the normal billing date. */
+export interface EarlyContractInvoiceRequest {
+  expectedBillingAt: string;
+  actor: ContractActor;
+}
+
+const EARLY_BILLING_MAX_DAYS = 14;
+
 /**
- * Generate the invoice for whatever period is currently due on this contract.
+ * Generate the invoice for the currently due period, or the exactly confirmed
+ * upcoming period when the interactive early request passes every guard.
  *
  * Idempotency is the whole point: the (contract_id, period_start) UNIQUE
  * constraint on contract_billing_periods makes double-billing physically
@@ -2276,7 +2288,11 @@ async function retireLiveHourBlocks(contractId: string): Promise<void> {
  * it. Owner sign-off on "bill the snapshot" vs "skip the period" is recorded
  * in the wave-3 plan's Self-Review (a).
  */
-export async function generateDueInvoice(contractId: string, asOf: Date = new Date()): Promise<GenerateResult> {
+export async function generateDueInvoice(
+  contractId: string,
+  asOf: Date = new Date(),
+  early?: EarlyContractInvoiceRequest,
+): Promise<GenerateResult> {
   // #3205 W04 decision 14: this function does multi-statement all-or-nothing
   // writes and does not open its own transaction — both callers wrap it in
   // runOutsideDbContext(() => withSystemDbAccessContext(...)). Without one, every
@@ -2295,10 +2311,31 @@ export async function generateDueInvoice(contractId: string, asOf: Date = new Da
   // Cast the enum to a string for comparison — postgres.js returns the enum as a
   // plain string but drizzle types it as the narrow union; `as never` keeps tsc happy
   // while the runtime check stays a simple string compare (mirrors listContracts).
+  // Recheck the initiating actor and exact expected pointer while holding the
+  // producer lock. A stale/replayed early request may never target the NEXT
+  // period after another technician or the worker has already billed this one.
+  const today = todayISO(asOf);
+  if (early) {
+    requireOrgAccess(early.actor, c.orgId);
+    if (early.actor.partnerId !== null && early.actor.partnerId !== c.partnerId) {
+      throw new ContractServiceError('Organization access denied', 403, 'ORG_DENIED');
+    }
+    if (early.actor.allowedSiteIds !== undefined) siteDenied();
+    if (!early.actor.userId || !actorCan(early.actor, PERMISSION_GRANTS.CONTRACTS_MANAGE)) {
+      throw new ContractServiceError('Early generation requires a technician with contract management permission', 403, 'EARLY_GENERATION_FORBIDDEN');
+    }
+    if (c.nextBillingAt !== early.expectedBillingAt) {
+      throw new ContractServiceError('The next billing date has changed. Refresh the contract before generating an invoice.', 409, 'BILLING_DATE_CHANGED');
+    }
+    if (c.status !== 'active' || c.billingTiming !== 'advance' || c.endDate !== null ||
+        c.nextBillingAt <= today || c.nextBillingAt > addDaysISO(today, EARLY_BILLING_MAX_DAYS)) {
+      throw new ContractServiceError('Early generation is available only for active, open-ended advance contracts within 14 days of their next billing date.', 409, 'EARLY_GENERATION_NOT_ALLOWED');
+    }
+  }
   if ((c.status as never) !== ('active' as never) || c.nextBillingAt === null) {
     return { generated: false, autoIssue: false, skipped: 'not_due', priceBookGaps: [], uncoveredDevices: null, overages: [], ...NO_HOUR_BLOCK_CLOSES };
   }
-  if (c.nextBillingAt > todayISO(asOf)) return { generated: false, autoIssue: false, skipped: 'not_due', priceBookGaps: [], uncoveredDevices: null, overages: [], ...NO_HOUR_BLOCK_CLOSES };
+  if (!early && c.nextBillingAt > today) return { generated: false, autoIssue: false, skipped: 'not_due', priceBookGaps: [], uncoveredDevices: null, overages: [], ...NO_HOUR_BLOCK_CLOSES };
 
   // Which period does this billing run cover?
   // advance: the period whose START == nextBillingAt.
@@ -2330,10 +2367,10 @@ export async function generateDueInvoice(contractId: string, asOf: Date = new Da
     return { generated: false, autoIssue: false, skipped: 'expired', priceBookGaps: [], uncoveredDevices: null, overages: [], ...NO_HOUR_BLOCK_CLOSES };
   }
 
-  // Build an InvoiceActor for the contract. createdBy is nullable on system-seeded /
-  // imported contracts; pass it through as-is — invoices.created_by is also nullable.
+  // Use the actual technician for opt-in early generation. The normal producer
+  // retains the contract creator (nullable on system-seeded/imported contracts).
   const actor: InvoiceActor = {
-    userId: c.createdBy,
+    userId: early?.actor.userId ?? c.createdBy,
     partnerId: c.partnerId,
     accessibleOrgIds: [c.orgId]
   };
@@ -2344,6 +2381,12 @@ export async function generateDueInvoice(contractId: string, asOf: Date = new Da
   // #8181: a RETIRED block line bills no fee (its pre-retirement periods close
   // via the close-out sweep). `lines` stays whole for the structural checks below.
   const billable = lines.filter((l) => !(l.lineType === 'hour_block' && l.hourBlockRetiredAt !== null));
+
+  // Check the COMPLETE locked line set (including retired blocks). Do not
+  // prematurely settle an hour block or take a changing device/seat snapshot.
+  if (early && (lines.length === 0 || lines.some((l) => l.lineType !== 'flat' && l.lineType !== 'manual'))) {
+    throw new ContractServiceError('Early generation requires exclusively flat or manual contract lines.', 409, 'EARLY_GENERATION_NOT_ALLOWED');
+  }
 
   // Never bill an empty (zero-line) contract: don't create/claim/issue a $0 invoice.
   // This generation-side guard remains the backstop for an active contract whose
@@ -2572,7 +2615,9 @@ export async function generateDueInvoice(contractId: string, asOf: Date = new Da
     await db.update(contracts).set({ nextBillingAt: nextAt, updatedAt: asOf }).where(eq(contracts.id, contractId));
   }
 
-  await emitContractEvent({ type: 'contract.invoiced', contractId, orgId: c.orgId, partnerId: c.partnerId, invoiceId: inv.id });
+  await emitContractEvent({ type: 'contract.invoiced', contractId, orgId: c.orgId, partnerId: c.partnerId, invoiceId: inv.id,
+    ...(early ? { actorUserId: early.actor.userId ?? undefined } : {}),
+  });
   // Auto-issue + email are intentionally returned to the caller (NOT done here) so they
   // run post-commit, outside the billing transaction. See the doc-comment above.
   return {

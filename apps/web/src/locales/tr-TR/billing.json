@@ -114,6 +114,7 @@
       },
       "actions": {
         "generateInvoiceNow": "Şimdi fatura oluştur",
+        "generateInvoiceEarly": "Faturayı erken oluştur",
         "deleteDraft": "Taslağı sil"
       },
       "errors": {
@@ -145,6 +146,10 @@
           "expired": "Fatura oluşturulmadı — bu sözleşmenin süresi doldu.",
           "unknown": "Bu sözleşme için fatura oluşturulmadı."
         }
+      },
+      "earlyConfirm": {
+        "title": "Bu fatura erken oluşturulsun mu?",
+        "message": "{{date}} tarihinde başlayan faturalandırma dönemine ait faturayı oluşturun. Faturalandırma dönemi ve yinelenen takvim değişmez. Fatura bugün düzenlenirse fatura tarihi ve ödeme vadeleri bugünün tarihine göre hesaplanır. Otomatik düzenleme, ödeme ayarlarına bağlı olarak faturayı gönderebilir, muhasebe sistemiyle eşitleyebilir veya otomatik ödemeyi tetikleyebilir."
       },
       "cancelConfirm": {
         "title": "Bu sözleşme iptal edilsin mi?",

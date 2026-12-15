@@ -65,6 +65,7 @@ import type { DeviceSnapshotRow } from './contractQuantities';
 import { resolvePrice, CatalogServiceError } from './catalogService';
 import { resolvePriceFrom } from './catalogPricing';
 import { createManualInvoice, addContractLine } from './invoiceService';
+import { emitContractEvent } from './contractEvents';
 import { countContractDevices, countContractSeats, snapshotContractDevices, groupMembersForBilling } from './contractQuantities';
 import { GroupEvaluationError } from './groupMembership';
 import { buildContractSpecsFromQuote } from './quoteToContract';
@@ -639,6 +640,96 @@ describe('generateDueInvoice surfaces price-book gaps (#3775)', () => {
     expect(res).toEqual({
       generated: false, autoIssue: false, skipped: 'not_due', priceBookGaps: [],
       uncoveredDevices: null, overages: [], hourBlockCloses: [], hourBlockCloseTruncated: false,
+    });
+  });
+
+  describe('explicit early generation', () => {
+    const earlyAt = new Date('2026-06-26T06:00:00Z');
+    const early = { expectedBillingAt: '2026-07-01', actor: { ...actor, userId: 'tech-2', permissions: new Set(['contracts:manage']) } };
+    const flatLine = { id: 'cl-early', lineType: 'flat', description: 'Managed IT', unitPrice: '80.00',
+      taxable: false, catalogItemId: null, manualQuantity: null, siteId: null, ...noAllowance };
+    const manualLine = { ...flatLine, id: 'cl-manual', lineType: 'manual', manualQuantity: '5.00', unitPrice: '10.00' };
+
+    it.each(['2026-06-26', '2026-06-17'])('uses the scheduled period, real generation date and original cycle (%s)', async (date) => {
+      const actualAt = new Date(`${date}T06:00:00Z`);
+      vi.mocked(createManualInvoice).mockResolvedValue({ id: 'inv1' } as never);
+      vi.mocked(addContractLine).mockResolvedValue({ line: { id: 'il1' }, pricedFrom: 'contract_snapshot' } as never);
+      queueRun([flatLine, manualLine]);
+      const res = await svc.generateDueInvoice('c1', actualAt, early);
+      expect(res.generated).toBe(true);
+      expect(createManualInvoice).toHaveBeenCalledTimes(1);
+      expect(createManualInvoice).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ userId: 'tech-2' }));
+      expect(emitContractEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'contract.invoiced', actorUserId: 'tech-2' }));
+      expect(addContractLine).toHaveBeenNthCalledWith(2, 'inv1', expect.objectContaining({ quantity: '5', unitPrice: '10.00' }), expect.anything());
+      expect((db as unknown as { values: ReturnType<typeof vi.fn> }).values).toHaveBeenCalledWith(expect.objectContaining({
+        contractId: 'c1', periodStart: '2026-07-01', periodEnd: '2026-08-01', invoiceId: 'inv1',
+      }));
+      expect((db as unknown as Chain).set).toHaveBeenCalledWith({ nextBillingAt: '2026-08-01', updatedAt: actualAt });
+    });
+
+    it('normal sweep still refuses the upcoming period', async () => {
+      queueResult([contract]);
+      const res = await svc.generateDueInvoice('c1', earlyAt);
+      expect(res.skipped).toBe('not_due');
+      expect(createManualInvoice).not.toHaveBeenCalled();
+      expect(db.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects a stale request even when the next period has become due', async () => {
+      queueResult([{ ...contract, nextBillingAt: '2026-08-01' }]);
+      await expect(svc.generateDueInvoice('c1', new Date('2026-08-01T06:00:00Z'), early))
+        .rejects.toMatchObject({ status: 409, code: 'BILLING_DATE_CHANGED' });
+      expect(createManualInvoice).not.toHaveBeenCalled();
+      expect(db.update).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['arrears', { billingTiming: 'arrears' }],
+      ['finite term', { endDate: '2026-08-01' }],
+      ['paused', { status: 'paused' }],
+    ])('refuses %s without writes', async (_name, patch) => {
+      queueResult([{ ...contract, ...patch }]);
+      await expect(svc.generateDueInvoice('c1', earlyAt, early))
+        .rejects.toMatchObject({ status: 409, code: 'EARLY_GENERATION_NOT_ALLOWED' });
+      expect(createManualInvoice).not.toHaveBeenCalled();
+      expect(db.update).not.toHaveBeenCalled();
+    });
+
+    it.each(['2026-06-16', '2026-07-01'])('refuses outside the 1–14-day window (%s)', async (date) => {
+      queueResult([contract]);
+      await expect(svc.generateDueInvoice('c1', new Date(`${date}T06:00:00Z`), early))
+        .rejects.toMatchObject({ status: 409, code: 'EARLY_GENERATION_NOT_ALLOWED' });
+      expect(createManualInvoice).not.toHaveBeenCalled();
+    });
+
+    it.each(['per_device', 'per_seat', 'hour_block'])('refuses a changing or settlement-based line (%s)', async (lineType) => {
+      queueResult([contract]);
+      queueResult([{ ...flatLine, lineType }]);
+      await expect(svc.generateDueInvoice('c1', earlyAt, early))
+        .rejects.toMatchObject({ status: 409, code: 'EARLY_GENERATION_NOT_ALLOWED' });
+      expect(createManualInvoice).not.toHaveBeenCalled();
+      expect(db.update).not.toHaveBeenCalled();
+    });
+
+    it('refuses an empty contract without claiming the ledger', async () => {
+      queueResult([contract]);
+      queueResult([]);
+      await expect(svc.generateDueInvoice('c1', earlyAt, early))
+        .rejects.toMatchObject({ status: 409, code: 'EARLY_GENERATION_NOT_ALLOWED' });
+      expect(db.insert).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['no management grant', { permissions: new Set<string>() }, 'EARLY_GENERATION_FORBIDDEN'],
+      ['foreign org', { accessibleOrgIds: ['other-org'] }, 'ORG_DENIED'],
+      ['foreign partner', { partnerId: 'other-partner' }, 'ORG_DENIED'],
+      ['site ceiling', { allowedSiteIds: ['site-1'] }, 'SITE_DENIED'],
+    ])('rejects %s under the lock', async (_name, patch, code) => {
+      queueResult([contract]);
+      await expect(svc.generateDueInvoice('c1', earlyAt, { ...early, actor: { ...early.actor, ...patch } }))
+        .rejects.toMatchObject({ status: 403, code });
+      expect(createManualInvoice).not.toHaveBeenCalled();
+      expect(db.update).not.toHaveBeenCalled();
     });
   });
 

@@ -105,6 +105,10 @@ export default function ContractDetail({ detail, onChanged }: Props) {
 
   const [busy, setBusy] = useState(false);
   const [delOpen, setDelOpen] = useState(false);
+  // Keep the confirmed date (and contract) rather than deriving it at submit
+  // time: a concurrently generated invoice must not move this action to a
+  // different billing period while the confirmation is open.
+  const [earlyRequest, setEarlyRequest] = useState<{ contractId: string; billingAt: string } | null>(null);
   // Cancel is terminal (no transition out of `cancelled`), so it routes through a
   // confirm step — matching the bulk-list Cancel. Pause/resume/activate are
   // reversible and fire immediately.
@@ -156,6 +160,8 @@ export default function ContractDetail({ detail, onChanged }: Props) {
     return () => { mountedRef.current = false; };
   }, [loadEstimate]);
 
+  useEffect(() => { setEarlyRequest(null); }, [contract.id]);
+
   const refresh = useCallback(() => { onChanged(); void loadEstimate(); }, [onChanged, loadEstimate]);
 
   const transition = useCallback(async (verb: ContractTransition) => {
@@ -176,12 +182,14 @@ export default function ContractDetail({ detail, onChanged }: Props) {
     }
   }, [busy, contract.id, refresh, t]);
 
-  const generateNow = useCallback(async () => {
+  const generateNow = useCallback(async (earlyBillingAt?: string) => {
     if (busy) return;
     setBusy(true);
     try {
       const result = await runAction<{ data?: { generated?: boolean; skipped?: string; invoiceId?: string; priceBookGaps?: PriceBookGap[]; uncoveredDevices?: UncoveredDevices | null; overages?: OverageSummary[] } }>({
-        request: () => generateContractInvoice(contract.id),
+        request: () => earlyBillingAt
+          ? generateContractInvoice(contract.id, earlyBillingAt)
+          : generateContractInvoice(contract.id),
         errorFallback: t('contracts.contractDetail.errors.generateInvoice'),
         // #9508: a 200 with `generated: false` is a skipped run, not an invoice.
         // An empty message suppresses runAction's success toast; the skip reason
@@ -251,6 +259,9 @@ export default function ContractDetail({ detail, onChanged }: Props) {
       }
     } catch (err) {
       handleActionError(err, t('contracts.contractDetail.errors.generateInvoice'));
+      // The server may have rejected an early request with a stale date. Show
+      // the current contract state before the operator tries again.
+      if (earlyBillingAt) refresh();
     } finally {
       setBusy(false);
     }
@@ -314,7 +325,15 @@ export default function ContractDetail({ detail, onChanged }: Props) {
   }, [busy, contract.id, t]);
 
   const availableTransitions = TRANSITIONS_FOR_STATUS[contract.status] ?? [];
-  const canGenerate = contract.status === 'active';
+  const canGenerate = contract.status === 'active' && !detail.linesFilteredBySiteScope && periods !== null;
+  // Eligibility is advisory; the API rechecks the date and all lines inside
+  // the billing transaction. Date-only UTC arithmetic mirrors billing's clock.
+  const daysUntilBilling = contract.nextBillingAt
+    ? (Date.parse(contract.nextBillingAt) - Date.parse(new Date().toISOString().slice(0, 10))) / 86_400_000
+    : NaN;
+  const canGenerateEarly = canGenerate && contract.billingTiming === 'advance' && contract.endDate === null
+    && daysUntilBilling > 0 && daysUntilBilling <= 14
+    && lines.length > 0 && lines.every((line) => line.lineType === 'flat' || line.lineType === 'manual');
   // Draft contracts keep today's behaviour: their currency is changed through the
   // editor's draft path, which this action deliberately does not touch.
   const canChangeCurrency = can('contracts', 'manage') && contract.status === 'active';
@@ -486,7 +505,7 @@ export default function ContractDetail({ detail, onChanged }: Props) {
           </div>
 
           {/* Billing-period history */}
-          <div className="rounded-lg border bg-card shadow-xs">
+          {periods !== null && <div className="rounded-lg border bg-card shadow-xs">
             <h3 className="border-b px-3 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
               {t('contracts.contractDetail.billingHistory.title')}
             </h3>
@@ -530,7 +549,7 @@ export default function ContractDetail({ detail, onChanged }: Props) {
                 )}
               </tbody>
             </table>
-          </div>
+          </div>}
 
           {/* Signed agreements filed against this contract. W03 replaced the
               bespoke ContractDocumentsSection table with the shared list so the
@@ -567,7 +586,7 @@ export default function ContractDetail({ detail, onChanged }: Props) {
               {t(/* i18n-dynamic */ `contracts.shared.status.${contract.status}`)}
             </span>
             <p className="text-sm text-muted-foreground">
-              {canGenerate
+              {contract.status === 'active'
                 ? t('contracts.contractDetail.summary.active')
                 : t('contracts.contractDetail.summary.inactive')}
             </p>
@@ -605,7 +624,7 @@ export default function ContractDetail({ detail, onChanged }: Props) {
           )}
 
           {/* Generate now */}
-          {can('contracts', 'manage') && canGenerate && (
+          {can('contracts', 'manage') && canGenerate && !canGenerateEarly && (
             <button
               type="button"
               onClick={() => void generateNow()}
@@ -614,6 +633,20 @@ export default function ContractDetail({ detail, onChanged }: Props) {
               className="inline-flex w-full items-center justify-center rounded-md border px-4 py-2 text-sm font-medium hover:bg-muted disabled:opacity-50"
             >
               {t('contracts.contractDetail.actions.generateInvoiceNow')}
+            </button>
+          )}
+          {/* A distinct explicit action for eligible upcoming periods. */}
+          {can('contracts', 'manage') && canGenerateEarly && contract.nextBillingAt && (
+            <button
+              type="button"
+              onClick={() => {
+                if (contract.nextBillingAt) setEarlyRequest({ contractId: contract.id, billingAt: contract.nextBillingAt });
+              }}
+              disabled={busy}
+              data-testid="generate-early-btn"
+              className="inline-flex w-full items-center justify-center rounded-md border px-4 py-2 text-sm font-medium hover:bg-muted disabled:opacity-50"
+            >
+              {t('contracts.contractDetail.actions.generateInvoiceEarly')}
             </button>
           )}
 
@@ -770,6 +803,23 @@ export default function ContractDetail({ detail, onChanged }: Props) {
         busy={busy}
         onClose={() => setActivateOverlapOpen(false)}
         onConfirm={() => { setActivateOverlapOpen(false); void transition('activate'); }}
+      />
+
+      <ConfirmDialog
+        open={can('contracts', 'manage') && canGenerate && earlyRequest?.contractId === contract.id}
+        onClose={() => setEarlyRequest(null)}
+        onConfirm={() => {
+          if (earlyRequest?.contractId !== contract.id || !canGenerate || !can('contracts', 'manage')) return;
+          setEarlyRequest(null);
+          void generateNow(earlyRequest.billingAt);
+        }}
+        variant="warning"
+        isLoading={busy}
+        title={t('contracts.contractDetail.earlyConfirm.title')}
+        message={t('contracts.contractDetail.earlyConfirm.message', { date: formatDate(earlyRequest?.billingAt) })}
+        confirmLabel={t('contracts.contractDetail.actions.generateInvoiceEarly')}
+        confirmTestId="generate-early-confirm"
+        dialogTestId="generate-early-dialog"
       />
 
       <ConfirmDialog

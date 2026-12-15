@@ -171,7 +171,9 @@ export interface ContractDetail {
   autopayEnabled: boolean;
   contract: ContractSummary;
   lines: ContractLine[];
-  periods: ContractBillingPeriod[];
+  periods: ContractBillingPeriod[] | null;
+  /** Partial site-scoped reads withhold whole-contract billing history. */
+  linesFilteredBySiteScope?: boolean;
   /** #9303: the org's other draft/active/paused contracts. Absent on payloads
    *  from callers that do not ask for it; treat absent as "none known". */
   relatedContracts?: RelatedContract[];
@@ -402,8 +404,9 @@ export interface PriceBookGap {
   currencyCode: string;
 }
 
-export function generateContractInvoice(id: string): Promise<Response> {
-  return fetchWithAuth(`/contracts/${id}/generate`, { method: 'POST' });
+export function generateContractInvoice(id: string, earlyBillingAt?: string): Promise<Response> {
+  const query = earlyBillingAt ? `?${new URLSearchParams({ earlyBillingAt })}` : '';
+  return fetchWithAuth(`/contracts/${id}/generate${query}`, { method: 'POST' });
 }
 
 // ---- presentation helpers -------------------------------------------------
