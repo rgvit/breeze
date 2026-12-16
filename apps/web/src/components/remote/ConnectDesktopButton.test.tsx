@@ -5,6 +5,11 @@ import ConnectDesktopButton from './ConnectDesktopButton';
 import { fetchWithAuth } from '../../stores/auth';
 import { showToast, _resetToastQueueForTests } from '../shared/Toast';
 import { getViewerDownloadInfo } from '@/lib/viewerDownload';
+import { rgvitAndroidHandoff } from './rgvitAndroidHandoff';
+
+vi.mock('./rgvitAndroidHandoff', () => ({
+  rgvitAndroidHandoff: vi.fn(() => null),
+}));
 
 vi.mock('../../stores/auth', () => ({
   fetchWithAuth: vi.fn(),
@@ -598,5 +603,56 @@ describe('ConnectDesktopButton — session creation errors keep specific prose (
         expect.objectContaining({ type: 'error', message: expect.stringContaining('Access to this site denied') }),
       );
     });
+  });
+});
+
+
+describe('ConnectDesktopButton — RGV IT Android handoff', () => {
+  const deviceId = '01234567-89ab-cdef-0123-456789abcdef';
+  const link = 'intent://remote-desktop/' + deviceId + '#Intent;scheme=rgvitbreeze;package=net.rgvit.breeze;end';
+  const mobileLink = vi.mocked(rgvitAndroidHandoff);
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    toastMock.mockReset();
+    mobileLink.mockReturnValue(link);
+  });
+
+  afterEach(() => {
+    mobileLink.mockReturnValue(null);
+  });
+
+  it('offers a real user-activated link after device discovery without opening a browser session', async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes({
+      desktopAccess: null,
+      hasRemoteAccessLauncher: false,
+      remoteAccessLaunchSkipReason: 'no_provider_configured',
+    }));
+    render(<ConnectDesktopButton deviceId={deviceId} compact />);
+    fireEvent.click(screen.getByRole('menuitem', { name: /connect desktop/i }));
+
+    expect(await screen.findByRole('link', { name: /open app/i })).toHaveAttribute('href', link);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith('/devices/' + deviceId);
+    expect(fetchMock.mock.calls.some(([path]) => String(path).startsWith('/remote/sessions'))).toBe(false);
+  });
+
+  it('preserves an explicitly configured third-party launcher on Android', async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes({
+      desktopAccess: null,
+      hasRemoteAccessLauncher: true,
+      remoteAccessLaunchSkipReason: null,
+    }));
+    fetchMock.mockResolvedValueOnce(jsonRes({
+      launchUrl: 'rustdesk://12345',
+      scheme: 'rustdesk',
+    }));
+    render(<ConnectDesktopButton deviceId={deviceId} />);
+    fireEvent.click(screen.getByRole('button', { name: /connect desktop/i }));
+
+    await waitFor(() => expect(fetchMock.mock.calls.some(([path]) =>
+      String(path) === '/devices/' + deviceId + '/remote-access-launch')).toBe(true));
+    expect(screen.queryByRole('link', { name: /open app/i })).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([path]) => String(path).startsWith('/remote/sessions'))).toBe(false);
   });
 });
