@@ -46,6 +46,7 @@ export interface IceTrickleParams {
   sessionId: string;
   apiUrl: string;
   accessToken: string;
+  fetcher?: typeof apiFetch;
 }
 
 export interface IceTrickle {
@@ -121,7 +122,7 @@ export function createIceTrickle(pc: RTCPeerConnection, params: IceTrickleParams
   const canListen = typeof (pc as Partial<RTCPeerConnection>).addEventListener === 'function';
 
   const post = (candidate: RTCIceCandidateInit) => {
-    void apiFetch(
+    void (params.fetcher ?? apiFetch)(
       params.apiUrl,
       `/api/v1/desktop-ws/${params.sessionId}/viewer/ice`,
       params.accessToken,
@@ -179,7 +180,7 @@ export function createIceTrickle(pc: RTCPeerConnection, params: IceTrickleParams
       if (now - connectedAt >= TRICKLE_CONNECTED_GRACE_MS) return endPolling('connected');
     }
     try {
-      const resp = await apiFetch(
+      const resp = await (params.fetcher ?? apiFetch)(
         params.apiUrl,
         `/api/v1/desktop-ws/${params.sessionId}/viewer/session`,
         params.accessToken,

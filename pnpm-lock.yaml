@@ -769,6 +769,9 @@ importers:
         specifier: ^9.3.1
         version: 9.3.1(@types/react@19.3.0)(react@19.3.1)(redux@5.0.1)
     devDependencies:
+      '@breeze/viewer':
+        specifier: workspace:*
+        version: link:../viewer
       '@sentry/cli':
         specifier: 3.8.2
         version: 3.8.2

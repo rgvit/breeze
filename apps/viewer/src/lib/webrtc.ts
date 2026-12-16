@@ -150,6 +150,10 @@ export interface AuthenticatedConnectionParams {
   sessionId: string;
   apiUrl: string;
   accessToken: string;
+  /** Embedded clients can route signaling through their native, scoped broker. */
+  fetcher?: typeof apiFetch;
+  /** Fail closed if the server's isolation/relay plan cannot be obtained. */
+  strictIcePlan?: boolean;
   /** Device UUID — required for VNC tunnel creation and desktop-access polling. */
   deviceId?: string;
 }
@@ -253,7 +257,7 @@ function buildPeerConnection(iceServers: RTCIceServer[], relayOnly: boolean): {
  * as a generic "WebRTC connection failed" — retryable-looking, and it suppressed
  * the notice that tells the operator why quality dropped (issue #3410).
  */
-function createPeerConnection(iceServers: RTCIceServer[], relayOnly: boolean): {
+function createPeerConnection(iceServers: RTCIceServer[], relayOnly: boolean, strictIcePlan = false): {
   pc: RTCPeerConnection;
   inputChannel: RTCDataChannel;
   controlChannel: RTCDataChannel;
@@ -269,6 +273,9 @@ function createPeerConnection(iceServers: RTCIceServer[], relayOnly: boolean): {
       throw new RelayRequiredError(`${RELAY_REQUIRED_MESSAGE} (relay configuration rejected: ${cause})`);
     }
 
+    if (strictIcePlan) {
+      throw new Error('The Android WebView rejected the server ICE configuration.');
+    }
     // The ICE list comes from the API and is only checked for being a non-empty
     // array — a malformed `urls` or a TURN entry without credentials makes the
     // constructor throw per spec. That is a server-config fault, not a missing
@@ -333,7 +340,7 @@ export async function createWebRTCSession(
   let iceServers: RTCIceServer[] = [...DEFAULT_ICE_SERVERS];
   let relayOnly = false;
   try {
-    const iceResp = await apiFetch(
+    const iceResp = await (params.fetcher ?? apiFetch)(
       params.apiUrl,
       `/api/v1/desktop-ws/${params.sessionId}/viewer/ice-servers`,
       params.accessToken,
@@ -345,6 +352,8 @@ export async function createWebRTCSession(
         iceServers = iceData.iceServers;
       } else if (relayOnly) {
         throw new RelayRequiredError();
+      } else if (params.strictIcePlan) {
+        throw new Error('No approved ICE servers returned.');
       }
     } else if (isSessionEndedResponse(iceResp.status)) {
       // #10542: the session was ended/revoked server-side. The offer would
@@ -356,13 +365,16 @@ export async function createWebRTCSession(
       const iceData = await iceResp.json();
       const relayError = relayRequiredErrorFromResponse(iceData);
       if (relayError) throw relayError;
+      if (params.strictIcePlan) throw new Error('Could not obtain the server ICE plan.');
+    } else if (params.strictIcePlan) {
+      throw new Error('Could not obtain the server ICE plan.');
     }
   } catch (error) {
-    if (error instanceof RelayRequiredError || error instanceof SessionEndedError) throw error;
+    if (params.strictIcePlan || error instanceof RelayRequiredError || error instanceof SessionEndedError) throw error;
     console.warn('Failed to fetch ICE servers, falling back to STUN-only:', error);
   }
 
-  const { pc, inputChannel, controlChannel } = createPeerConnection(iceServers, relayOnly);
+  const { pc, inputChannel, controlChannel } = createPeerConnection(iceServers, relayOnly, params.strictIcePlan);
   // Trickle ICE (#9182): listens from before setLocalDescription so no late
   // local candidate is missed.
   const trickle = createIceTrickle(pc, params);
@@ -406,7 +418,7 @@ export async function createWebRTCSession(
     trickle.markOfferSent(localDesc.sdp);
 
     // POST offer to API — this triggers the agent to create a pion session
-    const offerResp = await apiFetch(
+    const offerResp = await (params.fetcher ?? apiFetch)(
       params.apiUrl,
       `/api/v1/desktop-ws/${params.sessionId}/viewer/offer`,
       params.accessToken,
@@ -515,7 +527,7 @@ export async function announceViewerReconnect(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    await apiFetch(
+    await (params.fetcher ?? apiFetch)(
       params.apiUrl,
       `/api/v1/desktop-ws/${params.sessionId}/viewer/ice-servers`,
       params.accessToken,
@@ -530,7 +542,7 @@ export async function announceViewerReconnect(
 
 async function fetchSessionEndedReason(params: AuthenticatedConnectionParams): Promise<string | null> {
   try {
-    const resp = await apiFetch(
+    const resp = await (params.fetcher ?? apiFetch)(
       params.apiUrl,
       `/api/v1/desktop-ws/${params.sessionId}/viewer/session`,
       params.accessToken,
@@ -568,7 +580,7 @@ async function pollForAnswer(
   let lastErrorStatus: number | null = null;
 
   while (Date.now() - start < timeoutMs) {
-    const resp = await apiFetch(
+    const resp = await (params.fetcher ?? apiFetch)(
       params.apiUrl,
       `/api/v1/desktop-ws/${params.sessionId}/viewer/session`,
       params.accessToken,

@@ -1,0 +1,27 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.breezeviewer'
+version = '1.0.0'
+
+android {
+  namespace 'expo.modules.breezeviewer'
+}
+
+def viewerDir = file('../../../..' + '/viewer')
+def viewerAssets = layout.buildDirectory.dir('generated/viewer-assets')
+def generateViewerAssets = tasks.register('generateViewerAssets', Exec) {
+  workingDir viewerDir
+  inputs.dir(new File(viewerDir, 'src'))
+  inputs.file(new File(viewerDir, 'vite.mobile.config.ts'))
+  inputs.file(new File(viewerDir, 'package.json'))
+  inputs.file(new File(viewerDir, '../../pnpm-lock.yaml'))
+  outputs.dir(viewerAssets)
+  commandLine 'node', new File(viewerDir, 'node_modules/vite/bin/vite.js').absolutePath,
+    'build', '--config', 'vite.mobile.config.ts',
+    '--outDir', new File(viewerAssets.get().asFile, 'breeze-viewer').absolutePath
+}
+android.sourceSets.main.assets.srcDir(viewerAssets)
+tasks.matching { it.name == 'preBuild' }.configureEach { dependsOn(generateViewerAssets) }

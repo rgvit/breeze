@@ -46,3 +46,45 @@ With production approval, back up the active Compose files and any environment f
 Install beside the official app. Confirm first-run server selection, login and MFA, biometric lock and unlock, core device, alert, ticket and AI screens, and push registration in Settings. Use the built-in `/account/test-approval` page to create a self-addressed no-op approval. Check a foreground delivery, background delivery, a locked-screen delivery, and tapping the notification after the app process has been reclaimed. Compare the request shown with the notification, including when more than one request is pending. Decide only the no-op test request and verify its result in the web UI.
 
 The upstream native module still requests Android hardware-backed keys. The v0.131.0 server verifier expects `com.breeze.rmm`, so a custom signed `net.rgvit.breeze` client cannot currently qualify for its hardware-attested approval tier. A reviewed server change should recognize the package and its release signing certificate together, with the existing certificate chain, hardware security level, challenge, key binding and boot checks. The optional Play Integrity path is separate. Its Android client currently omits the required Cloud project number, and the server accepts an evaluated verdict only with Google Play recognizing the app and the device meeting integrity requirements. A privately sideloaded APK cannot be assumed to receive that verdict. Keep production policy intact and verify any future attestation changes on a configured test server first.
+
+## Integrated Android remote viewer (1.1.0 development)
+
+The custom Android-only Expo view owns a WebView at a reserved local HTTPS
+origin and serves only bundled HTML/JS/CSS. Never load a remote page into this
+view. No JavaScript interface, user credentials, arbitrary HTTP bridge, or
+file/content access is exposed. Native core requests create the desktop session
+and renew its authorization lease; a scoped single-session token is held only in
+native memory. The production API and endpoint agent retain permission, consent,
+relay-only isolation, clipboard and session audit enforcement.
+
+`breeze-mobile` has a build-only workspace dependency on `@breeze/viewer`, so
+the frozen mobile dependency install also provisions the viewer build tools.
+The Android library's `generateViewerAssets` Gradle task regenerates the web
+assets from maintained viewer source into the module build directory before
+assembly. To check the bundle independently:
+`pnpm --filter @breeze/viewer build:mobile`. Do not put recovered minified APK
+assets, keystores, or generated build assets into Git. The original sign-in,
+notifications, and approvals still use the existing package/signing key.
+
+### First physical-device acceptance (required before production use)
+
+- Verify release ID `net.rgvit.breeze`, versionCode 3 (must exceed the **actually
+  installed** version), permanent signing certificate, successful upgrade,
+  saved server/biometrics, notifications and a no-op approval.
+- Unfold Fold, rotate viewer, connect to a non-client test Windows device over
+  Wi-Fi and cellular. Verify H.264 WebRTC video, explicit enable control, tap,
+  drag, keyboard/IME text and *manual text* clipboard. Monitor list and switching
+  must work in compact fullscreen. Verify two differently sized monitors and
+  two same-size monitors, repeated/sparse IDs, user consent denial, invalid TURN
+  configuration, disconnect, rotation, and screen-lock/background/logout.
+- After a monitor switch the user must enable control again once a fresh frame
+  is decoded. The current agent protocol does not tag frames with a display ID;
+  there is no true simultaneous All Monitors view. Compatibility WebSocket/VNC
+  fallback is intentionally not offered in this first Android integration.
+- Test file listing/drives, folder creation, upload (up to 4 MB) and
+  download/share (up to 1 MB) on the same test machine. Files screen supports
+  text names and deliberate upload confirmation; general move/copy/delete,
+  image clipboard and large/chunked file transfers are not part of this build.
+- No server deployment is required for the existing APIs, but verify production
+  compatibility with the deployed server/agent versions before using real client
+  devices. A blocked or revoked session must terminate; confirm history and audit.

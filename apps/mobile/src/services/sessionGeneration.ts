@@ -1,4 +1,11 @@
 let generation = 0;
+const generationListeners = new Set<() => void>();
+
+/** In-memory listeners for authorities that must stop immediately on logout. */
+export function onSessionGenerationChange(listener: () => void): () => void {
+  generationListeners.add(listener);
+  return () => { generationListeners.delete(listener); };
+}
 let commitQueue: Promise<unknown> = Promise.resolve();
 
 export function currentSessionGeneration(): number {
@@ -7,6 +14,9 @@ export function currentSessionGeneration(): number {
 
 export function advanceSessionGeneration(): number {
   generation += 1;
+  for (const listener of generationListeners) {
+    try { listener(); } catch { /* invalidation must always continue */ }
+  }
   return generation;
 }
 

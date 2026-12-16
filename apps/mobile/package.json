@@ -1,6 +1,6 @@
 {
   "name": "breeze-mobile",
-  "version": "1.0.6",
+  "version": "1.1.0",
   "main": "index.ts",
   "scripts": {
     "start": "expo start",
@@ -59,6 +59,7 @@
     "react-redux": "^9.3.1"
   },
   "devDependencies": {
+    "@breeze/viewer": "workspace:*",
     "@sentry/cli": "3.8.2",
     "@types/react": "~19.3.0",
     "typescript": "~5.9.2",

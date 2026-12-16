@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { View } from 'react-native';
-import type { NavigatorScreenParams } from '@react-navigation/native';
+import { getFocusedRouteNameFromRoute, type NavigatorScreenParams } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import {
   BottomTabBar,
@@ -9,6 +9,8 @@ import {
 } from '@react-navigation/bottom-tabs';
 
 import { AlertDetailScreen } from '../screens/alerts/AlertDetailScreen';
+import { RemoteFilesScreen } from '../screens/devices/RemoteFilesScreen';
+import { RemoteDesktopScreen } from '../screens/devices/RemoteDesktopScreen';
 import { DeviceDetailScreen } from '../screens/devices/DeviceDetailScreen';
 import { DevicesListScreen } from '../screens/devices/DevicesListScreen';
 import { HomeScreen } from '../screens/chat/HomeScreen';
@@ -36,6 +38,8 @@ export type SystemsStackParamList = {
   SystemsDevices: { orgId?: string | null; orgName?: string | null } | undefined;
   SystemsAlertDetail: { alert: Alert };
   SystemsDeviceDetail: { device: Device };
+  SystemsRemoteDesktop: { deviceId: string; deviceName: string };
+  SystemsRemoteFiles: { deviceId: string; deviceName: string; windows: boolean };
   /**
    * #5365. `SystemsFindings` carries `orgName` alongside `orgId` because the
    * ACTIVE ISSUES row the tap comes from already resolved the name — refetching
@@ -231,6 +235,16 @@ function SystemsStackNavigator() {
         options={{ title: 'Device Details' }}
       />
       <SystemsStack.Screen
+        name="SystemsRemoteDesktop"
+        component={RemoteDesktopScreen}
+        options={{ headerShown: false, title: 'Remote desktop' }}
+      />
+      <SystemsStack.Screen
+        name="SystemsRemoteFiles"
+        component={RemoteFilesScreen}
+        options={{ title: 'Remote files' }}
+      />
+      <SystemsStack.Screen
         name="SystemsFindings"
         component={FindingsListScreen}
         // The org name replaces this at mount (`navigation.setOptions`); the
@@ -254,8 +268,10 @@ function SystemsStackNavigator() {
  * and nothing is queued, so it costs no vertical space in the common case.
  */
 function TabBarWithTimer(props: BottomTabBarProps) {
+  const route = props.state.routes[props.state.index];
+  const viewerOpen = route?.name === 'SystemsTab' && getFocusedRouteNameFromRoute(route) === 'SystemsRemoteDesktop';
   return (
-    <View>
+    <View style={viewerOpen ? { display: 'none' } : undefined}>
       {/* The "N time entries need attention" row is only useful if it goes
           somewhere: the timesheet is where the technician re-enters them. */}
       <TimerBar onOpenTimesheet={() => props.navigation.navigate('TimeTab')} />

@@ -426,6 +426,7 @@ async function requestWithPrefix<T>(
   sessionContext: Readonly<{
     capturedGeneration?: number;
     bearerToken?: string | null;
+    binaryMaxBytes?: number;
   }> = {},
 ): Promise<T> {
   // This must be the first operation: even server URL discovery can block on
@@ -583,6 +584,18 @@ async function requestWithPrefix<T>(
       throw new ApiError({ message, code, statusCode: response.status });
     }
 
+    if (sessionContext.binaryMaxBytes !== undefined) {
+      const contentLength = Number(response.headers.get('content-length'));
+      if (Number.isFinite(contentLength) && contentLength > sessionContext.binaryMaxBytes) {
+        throw new ApiError({ message: 'File exceeds the supported download size.' });
+      }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      assertCurrentSession(capturedGeneration);
+      if (bytes.byteLength > sessionContext.binaryMaxBytes) {
+        throw new ApiError({ message: 'File exceeds the supported download size.' });
+      }
+      return bytes as T;
+    }
     const text = await response.text();
     assertCurrentSession(capturedGeneration);
     if (!text) return {} as T;
@@ -620,6 +633,12 @@ export async function coreRequest<T>(
   timeoutMs?: number
 ): Promise<T> {
   return requestWithPrefix<T>(endpoint, API_CORE_PREFIX, options, timeoutMs);
+}
+
+/** Authenticated binary GET with the same session, install binding, refresh
+ * and device-block handling as coreRequest. The server also caps file_read. */
+export function coreDownloadBytes(endpoint: string, maxBytes: number, signal?: AbortSignal): Promise<Uint8Array> {
+  return requestWithPrefix<Uint8Array>(endpoint, API_CORE_PREFIX, { method: 'GET', signal }, 60_000, { binaryMaxBytes: maxBytes });
 }
 
 export type DeviceAction = 'reboot' | 'shutdown' | 'wake' | 'update';
@@ -762,6 +781,7 @@ export async function logout(
     sessionGenerationAlreadyAdvanced?: boolean;
     localCleanupAlreadyEnqueued?: boolean;
     bearerToken?: string | null;
+    binaryMaxBytes?: number;
   }> = {},
 ): Promise<void> {
   const invalidation = options.sessionGenerationAlreadyAdvanced

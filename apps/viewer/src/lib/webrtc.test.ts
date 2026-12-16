@@ -420,6 +420,23 @@ describe('createWebRTCSession — isolated device relay policy', () => {
     expect(configs).toEqual([{ iceServers }]);
   });
 
+  it('embedded strict ICE plan never falls back when native signaling is denied', async () => {
+    const configs = stubPeer();
+    const fetcher = vi.fn(async () => new Response(null, { status: 503 }));
+    await expect(createWebRTCSession({ ...params, fetcher, strictIcePlan: true }, document.createElement('video')))
+      .rejects.toThrow('server ICE plan');
+    expect(configs).toEqual([]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('embedded strict ICE plan never replaces invalid server ICE with public STUN', async () => {
+    stubResponse({ iceServers: turnServers });
+    const configs = stubPeer(true);
+    await expect(createWebRTCSession({ ...params, strictIcePlan: true }, document.createElement('video')))
+      .rejects.toThrow('rejected the server ICE configuration');
+    expect(configs).toEqual([{ iceServers: turnServers }]);
+  });
+
   it('still retries STUN after a non-relay constructor rejection', async () => {
     stubResponse({ iceServers: turnServers });
     const configs = stubPeer(true);

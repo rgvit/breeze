@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, Text, View } from 'react-native';
 
 import {
   getDeviceMetrics,
@@ -19,11 +19,14 @@ import {
 import { Spinner } from '../../components/Spinner';
 import { reportInternalError } from '../../lib/errorReporting';
 import { osLabel } from '../../lib/osLabel';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import type { SystemsStackParamList } from '../../navigation/MainNavigator';
 import { relativeTime } from '../../lib/relativeTime';
 import { formatCountLabel, formatDetailValue, formatIpValue, formatOsVersionValue } from './deviceDetailFields';
 
 interface Props {
   route: { params: { device: Device } };
+  navigation: NativeStackNavigationProp<SystemsStackParamList, 'SystemsDeviceDetail'>;
 }
 
 /**
@@ -201,7 +204,7 @@ function ActionButton({
   );
 }
 
-export function DeviceDetailScreen({ route }: Props) {
+export function DeviceDetailScreen({ route, navigation }: Props) {
   const theme = useApprovalTheme('dark');
   const { device } = route.params;
   const [metrics, setMetrics] = useState<Device['metrics']>(device.metrics);
@@ -458,6 +461,33 @@ export function DeviceDetailScreen({ route }: Props) {
           marginTop: spacing[3],
         }}
       >
+        {Platform.OS === 'android' && (
+          <ActionButton
+            label="Remote desktop"
+            onPress={() => navigation.navigate('SystemsRemoteDesktop', {
+              deviceId: device.id, deviceName: device.hostname || device.name,
+            })}
+            loading={false}
+            disabled={offline || actionLoading !== null}
+            textHi={theme.textHi}
+            bg={theme.bg2}
+            border={theme.border}
+            brand={theme.brand}
+          />
+        )}
+        <ActionButton
+          label="Files"
+          onPress={() => navigation.navigate('SystemsRemoteFiles', {
+            deviceId: device.id, deviceName: device.hostname || device.name,
+            windows: (device.os || '').toLowerCase().includes('windows'),
+          })}
+          loading={false}
+          disabled={offline || actionLoading !== null}
+          textHi={theme.textHi}
+          bg={theme.bg2}
+          border={theme.border}
+          brand={theme.brand}
+        />
         <ActionButton
           label="Reboot"
           onPress={() => handleAction('reboot')}

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <title>Remote desktop</title>
+  <link rel="stylesheet" href="./viewer.css">
+</head>
+<body>
+  <header>
+    <div id="status" role="status">Preparing remote desktop…</div>
+    <button id="end" class="danger">End session</button>
+  </header>
+  <div id="toolbar" class="toolbar" hidden>
+    <label for="monitors">Display</label>
+    <select id="monitors" aria-label="Remote display" disabled><option>Discovering displays…</option></select>
+    <button id="refresh" aria-label="Refresh displays">↻</button>
+    <button id="control" aria-pressed="false">Enable control</button>
+    <button id="fullscreen" aria-pressed="false">Fullscreen</button>
+  </div>
+  <div id="viewport">
+    <video id="video" autoplay playsinline muted aria-label="Remote computer screen"></video>
+  </div>
+  <div id="tools" class="tools" hidden>
+    <div class="toolbar">
+      <label for="mode">Touch</label>
+      <select id="mode" aria-label="Touch mode">
+        <option value="tap">Tap</option><option value="right">Right click</option><option value="drag">Drag</option><option value="pan">Pan</option>
+      </select>
+      <button id="zoom-out" aria-label="Zoom out">−</button><button id="zoom-fit">Fit</button><button id="zoom-in" aria-label="Zoom in">+</button>
+      <button id="scroll-up">Scroll ↑</button><button id="scroll-down">Scroll ↓</button>
+      <button id="keyboard" aria-expanded="false">Keyboard</button>
+      <button id="clipboard" aria-expanded="false">Clipboard</button>
+    </div>
+    <section id="key-panel" hidden>
+      <label for="text">Type text on PC</label>
+      <textarea id="text" rows="2" maxlength="8000" placeholder="Enter or paste text"></textarea>
+      <div class="toolbar" id="keys">
+        <button id="type-text">Send text</button>
+        <button data-key="return">Enter</button><button data-key="tab">Tab</button>
+        <button data-key="backspace">Backspace</button><button data-key="escape">Esc</button>
+        <button data-key="up">↑</button><button data-key="down">↓</button>
+        <button data-key="left">←</button><button data-key="right">→</button>
+        <button data-key="c" data-modifier="ctrl">Ctrl+C</button><button data-key="v" data-modifier="ctrl">Ctrl+V</button>
+      </div>
+    </section>
+    <section id="clipboard-panel" hidden>
+      <label for="clip-text">Clipboard text</label>
+      <textarea id="clip-text" rows="2" maxlength="100000" placeholder="Paste phone text here, or retrieve PC clipboard"></textarea>
+      <div class="toolbar">
+        <button id="send-clip">Send to PC</button><button id="receive-clip">Retrieve from PC</button>
+        <button id="select-clip">Select text to copy</button>
+      </div>
+    </section>
+  </div>
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>
