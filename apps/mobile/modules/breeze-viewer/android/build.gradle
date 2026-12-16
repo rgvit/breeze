@@ -8,6 +8,10 @@ version = '1.0.0'
 
 android {
   namespace 'expo.modules.breezeviewer'
+  defaultConfig {
+    versionCode 1
+    versionName '1.0.0'
+  }
 }
 
 def viewerDir = file('../../../..' + '/viewer')
