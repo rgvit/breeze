@@ -68,7 +68,7 @@ notifications, and approvals still use the existing package/signing key.
 
 ### First physical-device acceptance (required before production use)
 
-- Verify release ID `net.rgvit.breeze`, versionCode 3 (must exceed the **actually
+- Verify release ID `net.rgvit.breeze`, versionCode 4 (must exceed the **actually
   installed** version), permanent signing certificate, successful upgrade,
   saved server/biometrics, notifications and a no-op approval.
 - Unfold Fold, rotate viewer, connect to a non-client test Windows device over
@@ -88,3 +88,18 @@ notifications, and approvals still use the existing package/signing key.
 - No server deployment is required for the existing APIs, but verify production
   compatibility with the deployed server/agent versions before using real client
   devices. A blocked or revoked session must terminate; confirm history and audit.
+
+### v1.1.1 touch control and Chrome handoff
+
+- Verify trackpad mode: relative cursor movement, single and double taps,
+  stationary long press (right click on lift), drag mode, direct touch,
+  pinch-to-zoom around midpoint and two-finger pan. No click must be emitted
+  from a pinch, cancelled gesture or monitor transition. Test control disabled,
+  reconnect, monitor changes and foreground loss; test portrait and unfolded.
+- On breeze.rgvit.net in Android Chrome, Connect Desktop opens the installed
+  app for the selected device. The URL contains only a device UUID, never
+  credentials, session codes or a server override. It does not create a
+  browser remote session. A fresh native Connect tap is still required.
+- Test cold start, warm app, expired/malformed links, pending approval, lock,
+  signed out and inaccessible device. Check desktop-browser and VNC/RDS/third-
+  party launch flows remain unchanged. Install APK before web deployment.

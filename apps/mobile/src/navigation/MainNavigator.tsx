@@ -25,6 +25,7 @@ import { TimesheetScreen } from '../screens/time/TimesheetScreen';
 import { TimeSuggestionsScreen } from '../screens/time/TimeSuggestionsScreen';
 import { WispThreadScreen } from '../screens/wisp/WispThreadScreen';
 import { flushPendingNavigation, type WispThreadParams } from './navigationRef';
+import { useRemoteDesktopLinkNavigation } from './remoteDesktopLinkRouter';
 import type { CommentMode } from '../screens/tickets/commentMode';
 import { HomeIcon, SystemsIcon, TicketsIcon, TimeIcon } from '../components/TabIcons';
 import { TimerBar } from '../components/TimerBar';
@@ -236,6 +237,7 @@ function SystemsStackNavigator() {
       />
       <SystemsStack.Screen
         name="SystemsRemoteDesktop"
+        getId={({ params }) => params.deviceId}
         component={RemoteDesktopScreen}
         options={{ headerShown: false, title: 'Remote desktop' }}
       />
@@ -281,6 +283,7 @@ function TabBarWithTimer(props: BottomTabBarProps) {
 }
 
 export function MainNavigator() {
+  useRemoteDesktopLinkNavigation();
   // Second flush source for buffered ticket taps (#4336), and the one that
   // matters most.
   //

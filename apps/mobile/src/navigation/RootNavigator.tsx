@@ -24,6 +24,7 @@ import {
 import { ensureApproverDevice } from '../services/approverDevice';
 import { AuthNavigator } from './AuthNavigator';
 import { MainNavigator } from './MainNavigator';
+import { useCaptureRemoteDesktopLinks } from './remoteDesktopLinkRouter';
 import { ApprovalGate } from './ApprovalGate';
 import { PushTapRouter } from './PushTapRouter';
 import { flushPendingNavigation, navigationRef } from './navigationRef';
@@ -41,6 +42,7 @@ import { MfaEnrollmentRequiredScreen } from '../screens/auth/MfaEnrollmentRequir
 const SPLASH_MAX_HOLD_MS = 4000;
 
 export function RootNavigator() {
+  useCaptureRemoteDesktopLinks();
   const dispatch = useAppDispatch();
   const { token, user, mfaEnrollmentRequired } = useAppSelector((state) => state.auth);
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);

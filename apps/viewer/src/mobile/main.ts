@@ -8,6 +8,7 @@ import { sendPasteText, pasteFailureMessage } from '../lib/pasteText';
 import { ClipboardSync } from '../lib/clipboardSync';
 import { parseSessionEndingMessage, sessionEndingText } from '../lib/sessionEnd';
 import { MonitorSelection } from './monitorSelection';
+import { clamp, classifyPress, fitRect, moveCursor, pairGeometry, pinchScroll, type Point } from './touchGestures';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const video = $<HTMLVideoElement>('video');
@@ -29,7 +30,12 @@ let viewOnly = true;
 let zoom = 1;
 let clipboard: ClipboardSync | null = null;
 let dragging = false;
-let pointer: { id: number; x: number; y: number; panX: number; panY: number } | null = null;
+let pointer: { id: number; start: Point; previous: Point; travel: number; at: number; panX: number; panY: number } | null = null;
+const fingers = new Map<number, Point>();
+let pinch: { geometry: ReturnType<typeof pairGeometry>; zoom: number; scroll: Point } | null = null;
+let suppressUntilLift = false;
+let cursor: Point | null = null;
+const cursorEl = $('cursor');
 let lastPoint: { x: number; y: number } | null = null;
 let isPasting = false;
 let switchInterval: ReturnType<typeof setInterval> | undefined;
@@ -82,7 +88,7 @@ const brokerFetch: typeof apiFetch = async (_origin, path, _token, options = {})
 const router = new ReliableInputRouter(seq, {
   lossyChannel: () => session?.inputChannel ?? null,
   openReliableChannel: () => session ? openReliableInputChannel(session.pc) : null,
-  reconcileHeld: () => { dragging = false; pointer = null; },
+  reconcileHeld: () => { dragging = false; clearGesture(); },
   onNotice: status,
 });
 
@@ -100,6 +106,7 @@ function sendInput(event: Record<string, unknown>) {
 function pauseControl() {
   releaseHeld();
   viewOnly = true;
+  drawCursor();
   control.textContent = 'Enable control';
   control.setAttribute('aria-pressed', 'false');
 }
@@ -110,8 +117,16 @@ function releaseHeld() {
   } catch { /* channel already closed */ }
   try { router.resetHeld(); } catch { /* channel already closed */ }
   dragging = false;
-  pointer = null;
+  clearGesture();
 }
+
+function clearGesture() {
+  pointer = null;
+  fingers.clear();
+  pinch = null;
+  suppressUntilLift = false;
+}
+
 
 function controlMessage(message: Record<string, unknown>) {
   if (session?.controlChannel.readyState !== 'open') throw new Error('Remote control channel not ready.');
@@ -143,6 +158,9 @@ function switchTo(index: number) {
   if (!monitors.request(index, performance.now())) { renderMonitors(); return; }
   pauseControl();
   lastPoint = null;
+  cursor = null;
+  applyZoom(1);
+  viewport.scrollTop = viewport.scrollLeft = 0;
   renderMonitors();
   status('Switching display…');
   try { controlMessage({ type: 'switch_monitor', value: index }); }
@@ -159,6 +177,7 @@ function monitorFrame() {
     renderMonitors();
     status('Display ready · enable control to continue.');
   }
+  drawCursor();
   if (typeof video.requestVideoFrameCallback === 'function') frameHandle = video.requestVideoFrameCallback(monitorFrame);
 }
 
@@ -210,6 +229,9 @@ function receiveControl(event: MessageEvent) {
       pauseControl();
       router.onControlMessage(m);
       lastPoint = null;
+      cursor = null;
+      applyZoom(1);
+      viewport.scrollTop = viewport.scrollLeft = 0;
       if (!firstMonitorList) { earlyAck = m; refreshDisplays(); return; }
       if (monitors.acknowledge(m.index, performance.now(),
         m.reason === 'resolution_change' ? { width: m.width, height: m.height } : undefined)) {
@@ -225,7 +247,9 @@ function receiveControl(event: MessageEvent) {
       router.onCapabilities(caps.snapshot());
     } else if (m.type === 'input_epoch') {
       lastPoint = null;
+      cursor = null;
       router.onControlMessage(m);
+      drawCursor();
     } else if (m.type === 'type_text_result' && m.ok === false) {
       status(pasteFailureMessage(m));
     } else if (m.type === 'session_ending') {
@@ -318,6 +342,7 @@ function finish(reason = 'Remote session ended.') {
   session?.close();
   session = null;
   video.srcObject = null;
+  cursorEl.hidden = true;
   for (const p of pending.values()) { clearTimeout(p.timer); p.reject(new Error(reason)); }
   pending.clear();
   text.value = '';
@@ -373,24 +398,106 @@ function pointAt(e: PointerEvent): { x: number; y: number } | null {
   return scaleVideoCoords(e.clientX, e.clientY, video);
 }
 
+function frameSize() { return { width: video.videoWidth, height: video.videoHeight }; }
+function cursorPoint(): Point {
+  if (!cursor) cursor = { x: (video.videoWidth - 1) / 2, y: (video.videoHeight - 1) / 2 };
+  // Keep subpixel movement locally; round only when sending input.
+  return cursor;
+}
+function drawCursor() {
+  const active = mode.value === 'trackpad' && inputReady();
+  cursorEl.hidden = !active;
+  if (!active) return;
+  const p = cursorPoint();
+  const r = video.getBoundingClientRect(), vp = viewport.getBoundingClientRect();
+  const fit = fitRect(r, frameSize());
+  if (!Number.isFinite(fit.scale) || fit.scale <= 0) { cursorEl.hidden = true; return; }
+  cursorEl.style.left = `${r.left - vp.left + viewport.scrollLeft + fit.x + p.x * fit.scale}px`;
+  cursorEl.style.top = `${r.top - vp.top + viewport.scrollTop + fit.y + p.y * fit.scale}px`;
+}
+function keepCursorVisible() {
+  if (zoom <= 1 || cursorEl.hidden) return;
+  const r = cursorEl.getBoundingClientRect(), vp = viewport.getBoundingClientRect();
+  if (r.left < vp.left) viewport.scrollLeft += r.left - vp.left;
+  else if (r.right > vp.right) viewport.scrollLeft += r.right - vp.right;
+  if (r.top < vp.top) viewport.scrollTop += r.top - vp.top;
+  else if (r.bottom > vp.bottom) viewport.scrollTop += r.bottom - vp.bottom;
+}
+function roundPoint(p: Point): Point { return { x: Math.round(p.x), y: Math.round(p.y) }; }
+function sendClick(button: 'left' | 'right', p: Point) {
+  lastPoint = roundPoint(p);
+  if (sendInput({ type: 'mouse_down', button, ...lastPoint })) {
+    if (!sendInput({ type: 'mouse_up', button, ...lastPoint })) router.resetHeld();
+  }
+}
+function localPair() {
+  const [a, b] = [...fingers.values()];
+  const r = viewport.getBoundingClientRect();
+  return pairGeometry({ x: a.x - r.left, y: a.y - r.top }, { x: b.x - r.left, y: b.y - r.top });
+}
+
 video.addEventListener('pointerdown', e => {
-  if (pointer || !e.isPrimary || (mode.value !== 'pan' && !inputReady())) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
   e.preventDefault();
-  const p = pointAt(e);
-  if (!p && mode.value !== 'pan') return;
   try { video.setPointerCapture(e.pointerId); } catch { return; }
-  pointer = { id: e.pointerId, x: e.clientX, y: e.clientY, panX: viewport.scrollLeft, panY: viewport.scrollTop };
+  const here = { x: e.clientX, y: e.clientY };
+  fingers.set(e.pointerId, here);
+  if (fingers.size > 1) {
+    // A second finger cancels any press or drag before local zoom/pan begins.
+    if (dragging && lastPoint) {
+      try { router.send({ type: 'mouse_up', button: 'left', ...lastPoint }); } catch { /* disconnected */ }
+      try { router.resetHeld(); } catch { /* disconnected */ }
+      // A synchronous transport fallback can clear these contacts.
+      if (fingers.size < 2) return;
+    }
+    dragging = false;
+    // No input is sent for either finger until every contact is lifted.
+    pointer = null;
+    suppressUntilLift = true;
+    if (fingers.size === 2) pinch = { geometry: localPair(), zoom,
+      scroll: { x: viewport.scrollLeft, y: viewport.scrollTop } };
+    else pinch = null;
+    return;
+  }
+  if (suppressUntilLift || (mode.value !== 'pan' && !inputReady())) return;
+  const p = pointAt(e);
+  if (!p && !['pan', 'trackpad'].includes(mode.value)) return;
+  pointer = { id: e.pointerId, start: here, previous: here, travel: 0, at: performance.now(),
+    panX: viewport.scrollLeft, panY: viewport.scrollTop };
   if (mode.value === 'drag' && p) {
     lastPoint = p;
     dragging = sendInput({ type: 'mouse_down', button: 'left', ...p });
   }
 });
 video.addEventListener('pointermove', e => {
-  if (pointer?.id !== e.pointerId) return;
+  if (!fingers.has(e.pointerId)) return;
   e.preventDefault();
+  const here = { x: e.clientX, y: e.clientY };
+  fingers.set(e.pointerId, here);
+  if (pinch && fingers.size === 2) {
+    const g = localPair();
+    const next = clamp(pinch.zoom * g.distance / pinch.geometry.distance, 1, 4);
+    applyZoom(next);
+    const scroll = pinchScroll(pinch.scroll, pinch.geometry.center, g.center, next / pinch.zoom);
+    viewport.scrollLeft = scroll.x;
+    viewport.scrollTop = scroll.y;
+    drawCursor();
+    return;
+  }
+  if (suppressUntilLift || pointer?.id !== e.pointerId) return;
+  pointer.travel = Math.max(pointer.travel, Math.hypot(here.x - pointer.start.x, here.y - pointer.start.y));
   if (mode.value === 'pan') {
-    viewport.scrollLeft = pointer.panX + pointer.x - e.clientX;
-    viewport.scrollTop = pointer.panY + pointer.y - e.clientY;
+    viewport.scrollLeft = pointer.panX + pointer.start.x - here.x;
+    viewport.scrollTop = pointer.panY + pointer.start.y - here.y;
+  } else if (mode.value === 'trackpad' && inputReady()) {
+    const fit = fitRect(video.getBoundingClientRect(), frameSize());
+    if (fit.scale > 0) {
+      cursor = moveCursor(cursorPoint(), { x: here.x - pointer.previous.x, y: here.y - pointer.previous.y }, fit.scale, frameSize());
+      lastPoint = roundPoint(cursor);
+      if ((session?.inputChannel.bufferedAmount ?? 0) < 128 * 1024) sendInput({ type: 'mouse_move', ...lastPoint });
+      drawCursor();
+      keepCursorVisible();
+    }
   } else if (dragging) {
     const p = pointAt(e);
     if (p && (session?.inputChannel.bufferedAmount ?? 0) < 128 * 1024) {
@@ -398,24 +505,31 @@ video.addEventListener('pointermove', e => {
       sendInput({ type: 'mouse_move', ...p });
     }
   }
+  if (pointer?.id === e.pointerId) pointer.previous = here;
 });
 video.addEventListener('pointerup', e => {
+  if (!fingers.delete(e.pointerId)) return;
+  if (suppressUntilLift) {
+    pinch = null;
+    if (!fingers.size) suppressUntilLift = false;
+    return;
+  }
   if (pointer?.id !== e.pointerId) return;
   const p = pointAt(e);
-  const tap = Math.hypot(pointer.x - e.clientX, pointer.y - e.clientY) < 15;
-  if (dragging) releaseHeld();
-  else if (p && tap && ['tap', 'right'].includes(mode.value)) {
-    const button = mode.value === 'right' ? 'right' : 'left';
-    lastPoint = p;
-    if (sendInput({ type: 'mouse_down', button, ...p })) {
-      if (!sendInput({ type: 'mouse_up', button, ...p })) router.resetHeld();
-    }
-  }
+  const travel = Math.max(pointer.travel, Math.hypot(pointer.start.x - e.clientX, pointer.start.y - e.clientY));
+  const press = classifyPress(performance.now() - pointer.at, travel, false);
   pointer = null;
+  if (dragging) releaseHeld();
+  else if (press && inputReady()) {
+    if (mode.value === 'trackpad') sendClick(press, cursorPoint());
+    else if (p && ['tap', 'right'].includes(mode.value)) sendClick(mode.value === 'right' ? 'right' : press, p);
+  }
 });
-video.addEventListener('pointercancel', releaseHeld);
-video.addEventListener('lostpointercapture', releaseHeld);
+video.addEventListener('pointercancel', e => { if (fingers.has(e.pointerId)) releaseHeld(); });
+video.addEventListener('lostpointercapture', e => { if (fingers.has(e.pointerId)) releaseHeld(); });
 video.addEventListener('contextmenu', e => e.preventDefault());
+viewport.addEventListener('scroll', drawCursor);
+window.addEventListener('resize', drawCursor);
 window.addEventListener('blur', releaseHeld);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) finish('Remote session ended when the app left the foreground.');
@@ -435,22 +549,26 @@ control.addEventListener('click', () => {
   viewOnly = !viewOnly;
   control.textContent = viewOnly ? 'Enable control' : 'View only';
   control.setAttribute('aria-pressed', String(!viewOnly));
+  drawCursor();
 });
-mode.addEventListener('change', releaseHeld);
+mode.addEventListener('change', () => { releaseHeld(); drawCursor(); });
 $('fullscreen').addEventListener('click', () => {
   releaseHeld();
   const full = document.body.classList.toggle('fullscreen');
   $('fullscreen').textContent = full ? 'Show controls' : 'Fullscreen';
   $('fullscreen').setAttribute('aria-pressed', String(full));
 });
-function setZoom(value: number) {
-  releaseHeld();
-  zoom = Math.max(1, Math.min(4, value));
+function applyZoom(value: number) {
+  zoom = clamp(value, 1, 4);
   video.style.width = `${zoom * 100}%`;
   video.style.height = `${zoom * 100}%`;
   $('zoom-fit').textContent = zoom === 1 ? 'Fit' : `Fit (${zoom.toFixed(1)}×)`;
+}
+function setZoom(value: number) {
+  releaseHeld();
+  applyZoom(value);
   if (zoom === 1) { viewport.scrollTop = 0; viewport.scrollLeft = 0; }
-  else mode.value = 'pan';
+  drawCursor();
 }
 $('zoom-in').addEventListener('click', () => setZoom(zoom + 0.5));
 $('zoom-out').addEventListener('click', () => setZoom(zoom - 0.5));

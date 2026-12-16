@@ -20,12 +20,13 @@
   </div>
   <div id="viewport">
     <video id="video" autoplay playsinline muted aria-label="Remote computer screen"></video>
+    <div id="cursor" aria-hidden="true" hidden></div>
   </div>
   <div id="tools" class="tools" hidden>
     <div class="toolbar">
       <label for="mode">Touch</label>
       <select id="mode" aria-label="Touch mode">
-        <option value="tap">Tap</option><option value="right">Right click</option><option value="drag">Drag</option><option value="pan">Pan</option>
+        <option value="trackpad">Trackpad</option><option value="tap">Direct touch</option><option value="right">Right click</option><option value="drag">Drag</option><option value="pan">Pan</option>
       </select>
       <button id="zoom-out" aria-label="Zoom out">−</button><button id="zoom-fit">Fit</button><button id="zoom-in" aria-label="Zoom in">+</button>
       <button id="scroll-up">Scroll ↑</button><button id="scroll-down">Scroll ↓</button>

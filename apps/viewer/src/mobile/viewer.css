@@ -11,10 +11,12 @@ button[aria-pressed=true],button[aria-expanded=true]{background:#205c91}
 button.danger{background:#a42e3a;border-color:#b54b52}
 label{font-size:12px;color:#c6d1dd}
 #monitors{min-width:120px;max-width:50vw}
-#viewport{flex:1;min-height:0;min-width:0;overflow:auto;background:#000;position:relative}
+#viewport{flex:1;min-height:0;min-width:0;overflow:auto;background:#000;position:relative;touch-action:none;overscroll-behavior:contain}
 #video{display:block;width:100%;height:100%;object-fit:contain;touch-action:none;user-select:none;max-width:none;max-height:none}
 .tools{max-height:42vh;max-height:42dvh;overflow:auto;background:#19212a;border-top:1px solid #394659}
 section{padding:0 8px 8px}
 textarea{width:100%;resize:vertical;min-height:52px;font:inherit;background:#0f151c;color:inherit;border:1px solid #506477;border-radius:6px;padding:8px}
 body.fullscreen #tools:not(:focus-within){display:none}
 body.fullscreen #toolbar{padding:4px}
+
+#cursor{pointer-events:none;position:absolute;z-index:1;width:19px;height:25px;background:#fff;clip-path:polygon(0 0,100% 70%,55% 70%,80% 100%,58% 100%,36% 73%,0 98%);filter:drop-shadow(1px 1px 1px #000);}
