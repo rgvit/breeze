@@ -15,6 +15,7 @@ import { useTranslation } from 'react-i18next';
 import '@/lib/i18n';
 import SessionPickerModal from './SessionPickerModal';
 import MaturityBadge from '../shared/MaturityBadge';
+import { rgvitAndroidHandoff } from './rgvitAndroidHandoff';
 
 /**
  * A third-party remote tool this device can be opened with, as GET
@@ -179,6 +180,7 @@ export default function ConnectDesktopButton({ deviceId, className = '', compact
   // The reason shown when the click-time desktop state refused the connect.
   const [unavailableMessage, setUnavailableMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [mobileHandoff, setMobileHandoff] = useState<string | null>(null);
   // Populated when the server-side revocation lease killed the session before
   // the viewer connected (#6120) — the raw RevocationReason parsed from the
   // session row's `errorMessage: 'revoked:<reason>'`.
@@ -412,9 +414,25 @@ export default function ConnectDesktopButton({ deviceId, className = '', compact
     setStatus('idle');
   }, [deviceId, t]);
 
+  const androidLink = useCallback(() => {
+    if (typeof window === 'undefined') return null;
+    const nav = window.navigator as Navigator & { userAgentData?: { platform?: string } };
+    return rgvitAndroidHandoff(deviceId, window.location.origin, nav.userAgent, nav.userAgentData?.platform);
+  }, [deviceId]);
+
+  // A synchronous user gesture is needed by Chrome to launch an external app.
+  // Keep a visible retry link if no app handler is installed or Chrome blocks it.
+  const openAndroid = useCallback((link: string) => {
+    setError(null);
+    setMobileHandoff(link);
+    setStatus('idle');
+    try { window.location.assign(link); } catch { /* visible retry link remains */ }
+  }, []);
+
   const startConnect = useCallback(async (targetSessionId?: number, choice?: ConnectChoice) => {
     setStatus('creating');
     setError(null);
+    setMobileHandoff(null);
     setStartFailedReason(null);
 
     try {
@@ -511,6 +529,17 @@ export default function ConnectDesktopButton({ deviceId, className = '', compact
       if (liveUnavailable) {
         setUnavailableMessage(liveUnavailable);
         setStatus('unavailable');
+        return;
+      }
+
+      // The native mobile app creates its own authorized session after the
+      // user taps Connect. No pending browser session or connect code is needed.
+      // If we had to await fresh device information, present an actual link
+      // the user can tap instead of a blocked asynchronous protocol launch.
+      const mobileLink = helperLifecycleMode !== 'on-demand' ? androidLink() : null;
+      if (mobileLink) {
+        setMobileHandoff(mobileLink);
+        setStatus('idle');
         return;
       }
 
@@ -669,7 +698,7 @@ export default function ConnectDesktopButton({ deviceId, className = '', compact
       );
       setStatus('idle');
     }
-  }, [deviceId, desktopAccess, remoteAccessPolicy, endSession, connectViaVnc, launchViaRemoteTool, t]);
+  }, [deviceId, desktopAccess, remoteAccessPolicy, endSession, connectViaVnc, launchViaRemoteTool, t, helperLifecycleMode, androidLink]);
 
   // Entry point for a connect click. RDS hosts open the session picker first;
   // everything else connects immediately (unchanged behavior).
@@ -684,8 +713,19 @@ export default function ConnectDesktopButton({ deviceId, className = '', compact
       setPickerOpen(true);
       return;
     }
+    const link = androidLink();
+    // Only skip the live device/launcher lookup when the caller reported no
+    // configured third-party tools and an available desktop. All other entry
+    // points retain the server-side discovery and show an explicit link.
+    if (link && remoteAccessProviders?.length === 0 && !remoteAccessDefaultProviderId &&
+        desktopAccess && desktopAccess.mode !== 'unavailable' && !lacksRemoteAccess &&
+        !isHeadless && remoteAccessPolicy?.webrtcDesktop !== false) {
+      openAndroid(link);
+      return;
+    }
     void startConnect();
-  }, [disabled, connectInFlight, helperLifecycleMode, startConnect]);
+  }, [disabled, connectInFlight, helperLifecycleMode, startConnect, androidLink, openAndroid,
+    remoteAccessProviders, remoteAccessDefaultProviderId, desktopAccess, lacksRemoteAccess, isHeadless, remoteAccessPolicy]);
 
   // #10922: the split button's menu. A third-party tool opens on its own, so
   // it never needs the RDS session picker; the built-in viewer still does.
@@ -696,8 +736,15 @@ export default function ConnectDesktopButton({ deviceId, className = '', compact
       setPickerOpen(true);
       return;
     }
+    const link = choice.kind === 'builtin' ? androidLink() : null;
+    if (link && desktopAccess && desktopAccess.mode !== 'unavailable' && !lacksRemoteAccess &&
+        !isHeadless && remoteAccessPolicy?.webrtcDesktop !== false) {
+      openAndroid(link);
+      return;
+    }
     void startConnect(undefined, choice);
-  }, [disabled, connectInFlight, helperLifecycleMode, startConnect]);
+  }, [disabled, connectInFlight, helperLifecycleMode, startConnect, androidLink, openAndroid,
+    desktopAccess, lacksRemoteAccess, isHeadless, remoteAccessPolicy]);
 
   const handleDismiss = useCallback(() => {
     setVncFallback(null);
@@ -1141,6 +1188,19 @@ export default function ConnectDesktopButton({ deviceId, className = '', compact
     )
   ) : null;
 
+  const mobileHandoffContent = mobileHandoff ? (
+    <div className={`${compact ? "relative mx-2" : "absolute right-0 top-full z-50 w-72"} mt-2 rounded-lg border bg-background p-3 text-sm shadow-lg`}>
+      <div className="flex items-center justify-between gap-2">
+        <p className="font-medium">Open RGV IT Breeze</p>
+        <button type="button" aria-label="Dismiss" onClick={() => setMobileHandoff(null)}><X className="h-4 w-4" /></button>
+      </div>
+      <p className="mt-1 text-xs text-muted-foreground">If the app did not open, install version 1.1.1 or later and tap the link below. Confirm Connect inside the app.</p>
+      <a href={mobileHandoff} className="mt-2 inline-flex items-center gap-1 rounded-md border px-3 py-2 text-sm font-medium hover:bg-muted">
+        Open app <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+      </a>
+    </div>
+  ) : null;
+
   const headlessTitle = t('connectDesktopButton.unavailable.headless');
   const desktopAccessUnavailable = desktopAccessUnavailableReason(desktopAccess, remoteAccessPolicy, (key) => t(/* i18n-dynamic */ key));
   const policyDisabled = remoteAccessPolicy?.webrtcDesktop === false;
@@ -1239,6 +1299,7 @@ export default function ConnectDesktopButton({ deviceId, className = '', compact
             <Monitor className="h-4 w-4" />
           )}
         </button>
+        {mobileHandoffContent}
         {fallbackContent}
         {deniedContent}
       {endingContent}
@@ -1271,6 +1332,7 @@ export default function ConnectDesktopButton({ deviceId, className = '', compact
             <span className="sr-only"> {t('connectDesktopButton.opensNewWindow')}</span>
           )}
         </button>
+        {mobileHandoffContent}
         {fallbackContent}
         {deniedContent}
       {endingContent}
@@ -1357,6 +1419,7 @@ export default function ConnectDesktopButton({ deviceId, className = '', compact
       </div>
       {disabled && disabledTitle && <span id={reasonId} className="sr-only">{disabledTitle}</span>}
 
+      {mobileHandoffContent}
       {fallbackContent}
       {deniedContent}
       {endingContent}
