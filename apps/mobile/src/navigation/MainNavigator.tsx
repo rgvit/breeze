@@ -111,11 +111,12 @@ export type HomeStackParamList = {
  * the tickets stack directly (`navigateToTicket`, #4336). Declared rather than
  * cast: a cast here would let a rename inside TicketsStackParamList compile
  * fine and fail only on a real device. `HomeTab` does the same for Wisp nudge
- * taps (`navigateToWispThread`, W06).
+ * taps (`navigateToWispThread`, W06). SystemsTab carries the typed nested
+ * destination for Android remote-desktop handoffs.
  */
 export type MainTabParamList = {
   HomeTab: NavigatorScreenParams<HomeStackParamList> | undefined;
-  SystemsTab: undefined;
+  SystemsTab: NavigatorScreenParams<SystemsStackParamList> | undefined;
   TicketsTab: NavigatorScreenParams<TicketsStackParamList> | undefined;
   TimeTab: undefined;
 };
