@@ -79,6 +79,7 @@ import { aiTools as registeredAiTools } from './aiToolNames';
 import { applyHelperDeviceScope } from './helperToolFilter';
 import { dispatchApprovalPushToTokens, getUserPushTokens } from './expoPush';
 import { decideHelperToolAction } from './pamToolActionGovernance';
+import { expireAssistApprovalRows } from './pamAssistApprovals';
 import { loadSession, loadConnection } from './m365Helpers';
 import type { DelegantM365ConnectionRow } from '../db/schema/delegant';
 import {
@@ -2048,10 +2049,9 @@ function createGatedSessionPreToolUse(session: ActiveSession) {
       // Helper sessions: PAM governs (Phase 1, security finding A). This
       // branch precedes the auto_approve/plan shortcuts on purpose — a
       // helper token must never self-relax the approval gate. The
-      // approval_requests/mobile bridge is skipped: the synthetic helper
-      // "user" id is a device id (no users-FK row, no mobile owner).
-      // Approval happens via POST /pam/elevation-requests/:id/respond
-      // (separate identity), which mirrors onto this execution row.
+      // The synthetic helper "user" is a device id, not a human approver.
+      // The PAM service fans out approval rows to eligible technicians.
+      // Both the PAM console and approval inbox mirror onto the execution.
       if (session.auth.helperDeviceId) {
         const helperDeviceId = session.auth.helperDeviceId;
         let helperExec: { id: string } | undefined;
@@ -2098,6 +2098,8 @@ function createGatedSessionPreToolUse(session: ActiveSession) {
         // #9431: how the card's wait ended, for every other listener.
         let helperOutcome: AiApprovalOutcome = 'ended';
         const helperWaitDetail: ApprovalWaitDetail = {};
+        let helperNeedsApproval = false;
+        session.approvalWaitDeadline ??= Date.now() + (session.approvalWaitBudgetMs ?? APPROVAL_WAIT_BUDGET_MS);
         try {
           const decision = await decideHelperToolAction({
             orgId: session.orgId,
@@ -2107,7 +2109,9 @@ function createGatedSessionPreToolUse(session: ActiveSession) {
             toolInput: input as Record<string, unknown>,
             riskTier: guardrailCheck.tier,
             subjectUsername: session.auth.user.name ?? 'helper',
+            approvalExpiresAt: new Date(session.approvalWaitDeadline),
           });
+          helperNeedsApproval = decision === 'pending';
 
           if (decision === 'denied') {
             helperOutcome = 'not_approved';
@@ -2133,6 +2137,10 @@ function createGatedSessionPreToolUse(session: ActiveSession) {
           }
         } finally {
           resolveApprovalCard(session, helperExec.id, helperOutcome);
+          if (helperNeedsApproval) {
+            await expireAssistApprovalRows(helperExec.id).catch(() =>
+              console.error('[AI-SDK] failed to expire Assist approval inbox rows'));
+          }
         }
         if (!approved) {
           // Mirrors the tier-2/tier-3 close-out below. waitForApproval closes
