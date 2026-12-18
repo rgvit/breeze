@@ -210,6 +210,9 @@ vi.mock('./pamToolActionGovernance', () => ({
   decideHelperToolAction: (...args: unknown[]) => mockDecideHelperToolAction(...args),
   mirrorElevationDecisionToExecution: vi.fn(),
 }));
+vi.mock('./pamAssistApprovals', () => ({
+  expireAssistApprovalRows: vi.fn(async () => {}),
+}));
 
 const mockCreateActionIntent = vi.fn();
 const mockWaitForIntentDecision = vi.fn();
@@ -4106,6 +4109,7 @@ describe('createSessionPreToolUse', () => {
         toolInput: { deviceId: 'forged' },
         riskTier: 2,
         subjectUsername: 'HOST-01',
+        approvalExpiresAt: expect.any(Date),
       });
 
       // SSE event marks the approval as admin-side, decided by someone else (#10416).
