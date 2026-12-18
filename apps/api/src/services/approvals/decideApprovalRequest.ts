@@ -93,6 +93,7 @@ import {
 
 /** Thrown inside the decide transaction to roll it back when a diagnostic grant is no longer pending. */
 class DiagnosticGrantNotPendingError extends Error {}
+class AssistExecutionNotPendingError extends Error {}
 
 /**
  * The approvals DECIDE core (P2-2 #4189), lifted verbatim out of
@@ -1902,6 +1903,7 @@ export async function decideApprovalRequest(
                 targetExecutableHash: elevationRequests.targetExecutableHash,
                 subjectUsername: elevationRequests.subjectUsername,
                 flowType: elevationRequests.flowType,
+                executionId: elevationRequests.executionId,
               });
 
             const elevation = elevationRows[0];
@@ -1931,53 +1933,74 @@ export async function decideApprovalRequest(
               },
               occurredAt: now,
             });
-            const actuation = await createPamDecisionIntent(tx, {
-              request: {
-                id: elevation.id,
-                orgId: elevation.orgId,
-                deviceId: elevation.deviceId,
-                targetExecutablePath: elevation.targetExecutablePath ?? '',
-                targetExecutableHash: elevation.targetExecutableHash,
-                subjectUsername: elevation.subjectUsername,
-              },
-              requestRevision: elevation.revision,
-              decision: status,
-              expiresAt,
-            });
-            // #8928: tell the end user who handed this request to IT that it
-            // was denied. Savepointed and best-effort: it never rolls back the
-            // deny. The raw reason, not the stored placeholder.
-            if (status === 'denied' && elevation.flowType === 'uac_intercept') {
-              await enqueuePamRequestNotify(tx, { id: elevation.id, deviceId: elevation.deviceId }, 'denied', reason,
-                () => resolvePamTechnicianName(elevation.deviceId, { userId }));
-            }
-            enforcementStatus = actuation.refusalReason
-              ? 'refused'
-              : actuation.desiredState === 'active'
-                ? 'pending_dispatch'
-                : 'cleanup_pending';
-            refusalReason = actuation.refusalReason ?? null;
-
-            // The approve was refused and the elevation is now denied, so
-            // this row must not read as approved to anyone who reads it (the
-            // mobile app and the inbox's Recent panel read `status`). Same
-            // transaction, and the CAS above already holds this row's lock.
-            // decided_* keep recording the approver's approve;
-            // refusal_reason is what marks it as refused rather than denied
-            // by the approver.
-            if (refusalReason && status === 'approved') {
-              const [refused] = await tx
-                .update(approvalRequests)
-                .set({ status: 'denied', refusalReason })
-                .where(and(eq(approvalRequests.id, updated.id), eq(approvalRequests.status, 'approved')))
-                .returning();
-              if (!refused) {
-                // Unreachable: this transaction wrote 'approved' to the row
-                // and holds its lock. Roll back rather than commit an
-                // approval row that reads as approved.
-                throw new Error(`refused approve could not be stored on approval ${updated.id}`);
+            if (elevation.flowType === 'ai_tool_action') {
+              // Never elevate an executable for an AI tool. The Assist SDK
+              // polls its own execution row, so mirror under this same
+              // transaction. System-scope writes require org/device binding.
+              if (!elevation.executionId) throw new AssistExecutionNotPendingError();
+              const mirrored = await tx.update(aiToolExecutions)
+                .set(status === 'approved'
+                  ? { status: 'approved', approvedBy: userId, approvedAt: now }
+                  : { status: 'rejected' })
+                .where(and(eq(aiToolExecutions.id, elevation.executionId),
+                  eq(aiToolExecutions.status, 'pending'),
+                  exists(tx.select({ one: sql`1` }).from(aiSessions).where(and(
+                    eq(aiSessions.id, aiToolExecutions.sessionId),
+                    eq(aiSessions.orgId, elevation.orgId),
+                    eq(aiSessions.deviceId, elevation.deviceId),
+                  )))))
+                .returning({ id: aiToolExecutions.id });
+              if (mirrored.length !== 1) throw new AssistExecutionNotPendingError();
+            } else {
+              const actuation = await createPamDecisionIntent(tx, {
+                request: {
+                  id: elevation.id,
+                  orgId: elevation.orgId,
+                  deviceId: elevation.deviceId,
+                  targetExecutablePath: elevation.targetExecutablePath ?? '',
+                  targetExecutableHash: elevation.targetExecutableHash,
+                  subjectUsername: elevation.subjectUsername,
+                },
+                requestRevision: elevation.revision,
+                decision: status,
+                expiresAt,
+              });
+              // #8928: tell the end user who handed this request to IT that it
+              // was denied. Savepointed and best-effort: it never rolls back the
+              // deny. The raw reason, not the stored placeholder.
+              if (status === 'denied' && elevation.flowType === 'uac_intercept') {
+                await enqueuePamRequestNotify(tx, { id: elevation.id, deviceId: elevation.deviceId }, 'denied', reason,
+                  () => resolvePamTechnicianName(elevation.deviceId, { userId }));
               }
-              updated = refused;
+              enforcementStatus = actuation.refusalReason
+                ? 'refused'
+                : actuation.desiredState === 'active'
+                  ? 'pending_dispatch'
+                  : 'cleanup_pending';
+              refusalReason = actuation.refusalReason ?? null;
+
+              // The approve was refused and the elevation is now denied, so
+              // this row must not read as approved to anyone who reads it (the
+              // mobile app and the inbox's Recent panel read `status`). Same
+              // transaction, and the CAS above already holds this row's lock.
+              // decided_* keep recording the approver's approve;
+              // refusal_reason is what marks it as refused rather than denied
+              // by the approver.
+              if (refusalReason && status === 'approved') {
+                const [refused] = await tx
+                  .update(approvalRequests)
+                  .set({ status: 'denied', refusalReason })
+                  .where(and(eq(approvalRequests.id, updated.id), eq(approvalRequests.status, 'approved')))
+                  .returning();
+                if (!refused) {
+                  // Unreachable: this transaction wrote 'approved' to the row
+                  // and holds its lock. Roll back rather than commit an
+                  // approval row that reads as approved.
+                  throw new Error(`refused approve could not be stored on approval ${updated.id}`);
+                }
+                updated = refused;
+              }
+
             }
 
             await tx
@@ -2155,6 +2178,9 @@ export async function decideApprovalRequest(
       ),
     );
   } catch (err) {
+    if (err instanceof AssistExecutionNotPendingError) {
+      return { httpStatus: 409, body: { error: 'assist_tool_no_longer_pending', finalStatus: 'expired' } };
+    }
     if (err instanceof DiagnosticGrantNotPendingError) {
       return { httpStatus: 409, body: { error: 'diagnostic_access_no_longer_pending', finalStatus: 'expired' } };
     }
