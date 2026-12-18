@@ -616,7 +616,8 @@ pamRoutes.post(
           kind: 'ok';
           row: { id: string; orgId: string; deviceId: string; flowType: string };
           newStatus: string;
-          actuation: PamActuationRef;
+          // Assist tool decisions update the linked execution without UAC actuation.
+          actuation: PamActuationRef | null;
         };
     try {
       result = await db.transaction(async (tx) => {
@@ -875,14 +876,13 @@ pamRoutes.post(
         : { reason: body.reason, duration_minutes: approve ? durationMinutes : undefined },
     });
 
-    // #1254: a uac_intercept elevation may also have been fanned out to the
+    // #1254: uac_intercept and Assist tool elevations may be fanned out to the
     // mobile approval surface. This web decision is authoritative, so expire any
     // still-pending mobile approval_requests rows linked to this elevation —
     // they vanish from approvers' phones. MUST run in system scope:
     // approval_requests is Shape-6 (user-id-scoped), so those rows belong to the
     // fanned-out approvers and are invisible to THIS user's request context — a
-    // bare context-scoped UPDATE would silently match zero rows. Best-effort;
-    // only uac_intercept fans out.
+    // bare context-scoped UPDATE would silently match zero rows. Best-effort.
     //
     // #7526: after the request transaction commits, not here. The decision
     // above is a savepoint inside the request transaction, so the elevation
@@ -914,8 +914,8 @@ pamRoutes.post(
       },
     );
 
-    // The transactional decision intent/outbox dispatches pam_apply_v2 via
-    // pamActuationWorker. The client must not also call the legacy actuation
+    // For decisions with an actuation intent, the transactional outbox
+    // dispatches pam_apply_v2 via pamActuationWorker. The client must not also call the legacy actuation
     // route: that would create a second execution path for the same approval.
     return c.json({
       success: true,
