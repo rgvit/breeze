@@ -27,6 +27,7 @@ import {
 import { evaluatePamToolActionRules } from './pamRuleEngine';
 import { publishEvent } from './eventBus';
 import { currentOwnershipEpochSql } from './deviceOwnershipEpoch';
+import { fanOutAssistApprovals } from './pamAssistApprovals';
 
 const AUTO_APPROVE_DEFAULT_DURATION_MINUTES = 15;
 
@@ -44,6 +45,8 @@ export interface ToolActionParams {
   riskTier: number;
   /** Helper identity — the device hostname. */
   subjectUsername: string;
+  /** Deadline for the current Assist cycle's shared approval wait. */
+  approvalExpiresAt?: Date;
 }
 
 type DbExecutor = Pick<typeof db, 'update'>;
@@ -81,17 +84,28 @@ export async function decideHelperToolAction(
   params: ToolActionParams,
 ): Promise<ToolActionDecision> {
   try {
-    return await withDbAccessContext(
+    const result = await withDbAccessContext(
       { scope: 'organization', orgId: params.orgId, accessibleOrgIds: [params.orgId] },
       () => decideInContext(params),
     );
+    if (result.decision === 'pending') {
+      // Fan out only after the elevation transaction committed. Failure
+      // leaves the request pending in the privileged-access console.
+      await fanOutAssistApprovals({
+        elevationId: result.elevationId,
+        orgId: params.orgId,
+        deviceId: params.deviceId,
+        expiresAt: params.approvalExpiresAt ?? new Date(Date.now() + 300_000),
+      }).catch(() => console.error('[PAM-ToolAction] approval inbox fanout failed'));
+    }
+    return result.decision;
   } catch (err) {
     console.error('[PAM-ToolAction] decisioning failed — failing safe to pending:', err);
     return 'pending';
   }
 }
 
-async function decideInContext(params: ToolActionParams): Promise<ToolActionDecision> {
+async function decideInContext(params: ToolActionParams): Promise<{ decision: ToolActionDecision; elevationId: string }> {
   const now = new Date();
 
   const [device] = await db
@@ -224,5 +238,5 @@ async function decideInContext(params: ToolActionParams): Promise<ToolActionDeci
     console.error('[PAM-ToolAction] event publish failed (non-fatal):', err);
   }
 
-  return decision;
+  return { decision, elevationId: row!.id };
 }
