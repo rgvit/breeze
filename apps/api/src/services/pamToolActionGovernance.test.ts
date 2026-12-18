@@ -24,6 +24,8 @@ vi.mock('../db/schema', () => ({
 
 const eventMocks = vi.hoisted(() => ({ publishEvent: vi.fn() }));
 vi.mock('./eventBus', () => ({ publishEvent: eventMocks.publishEvent }));
+const assistMocks = vi.hoisted(() => ({ fanOutAssistApprovals: vi.fn(async () => {}) }));
+vi.mock('./pamAssistApprovals', () => assistMocks);
 
 import { createHash } from 'node:crypto';
 import { db } from '../db';
@@ -133,6 +135,7 @@ describe('decideHelperToolAction', () => {
     const decision = await decideHelperToolAction(params);
 
     expect(decision).toBe('auto_approved');
+    expect(assistMocks.fanOutAssistApprovals).not.toHaveBeenCalled();
 
     const elevation = inserts[0]!.values;
     expect(elevation.flowType).toBe('ai_tool_action');
@@ -203,12 +206,24 @@ describe('decideHelperToolAction', () => {
     expect(decision).toBe('pending');
     expect(inserts[0]!.values.status).toBe('pending');
     expect(db.update).not.toHaveBeenCalled();
+    expect(assistMocks.fanOutAssistApprovals).toHaveBeenCalledWith(expect.objectContaining({
+      elevationId: 'elev-1', orgId: params.orgId, deviceId: params.deviceId,
+      expiresAt: expect.any(Date),
+    }));
     expect(eventMocks.publishEvent).toHaveBeenCalledWith(
       'elevation.requested',
       'org-1',
       expect.anything(),
       expect.any(String),
     );
+  });
+
+  it('a fanout failure cannot grant or deny the pending execution', async () => {
+    mockSelects([{ siteId: null, partnerId: null }], []);
+    mockInserts();
+    assistMocks.fanOutAssistApprovals.mockRejectedValueOnce(new Error('unavailable'));
+    expect(await decideHelperToolAction(params)).toBe('pending');
+    expect(db.update).not.toHaveBeenCalled();
   });
 
   it('no matching rule → pending (default posture)', async () => {
