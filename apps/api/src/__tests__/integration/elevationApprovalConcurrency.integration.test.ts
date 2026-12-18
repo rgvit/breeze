@@ -32,7 +32,8 @@ import { Hono } from 'hono';
 import { db, withSystemDbAccessContext } from '../../db';
 import { approvalRequests } from '../../db/schema/approvals';
 import { elevationRequests } from '../../db/schema/elevations';
-import { devices } from '../../db/schema';
+import { devices, aiSessions, aiToolExecutions } from '../../db/schema';
+import { fanOutAssistApprovals, expireAssistApprovalRows } from '../../services/pamAssistApprovals';
 import { PERMISSIONS } from '../../services/permissions';
 import { createAccessToken, type TokenPayload } from '../../services/jwt';
 import {
@@ -457,5 +458,83 @@ describe.skipIf(!RUN)('elevation approval lock order (#7526)', () => {
       expect(rows.get(rowA)).toBe('denied');
       expect(rows.get(rowB)).toBe('expired');
     });
+  });
+});
+
+/**
+ * Assist inbox uses the same elevation locking/authorization path, but a
+ * human decision must resolve the tool execution, not dispatch UAC.
+ */
+describe.skipIf(!RUN)('Assist PAM inbox (real database)', () => {
+  async function seedAssist(riskTier: number) {
+    const toolName = 'analyze_disk_usage';
+    const { executionId, elevationId } = await withSystemDbAccessContext(async () => {
+      const [session] = await db.insert(aiSessions).values({
+        orgId: s.orgId, deviceId: s.deviceId, model: 'test-model',
+      }).returning({ id: aiSessions.id });
+      const [execution] = await db.insert(aiToolExecutions).values({
+        sessionId: session!.id, toolName, toolInput: {}, status: 'pending',
+      }).returning({ id: aiToolExecutions.id });
+      const [elevation] = await db.insert(elevationRequests).values({
+        orgId: s.orgId, siteId: s.siteId, deviceId: s.deviceId,
+        deviceEpoch: currentOwnershipEpochSql(s.deviceId),
+        flowType: 'ai_tool_action', subjectUsername: 'assist-test',
+        toolName, executionId: execution!.id, actionDigest: VALID_HASH,
+        reason: 'Test Assist approval', riskTier, status: 'pending',
+      }).returning({ id: elevationRequests.id });
+      return { executionId: execution!.id, elevationId: elevation!.id };
+    });
+    const args = {
+      elevationId, orgId: s.orgId, deviceId: s.deviceId,
+      expiresAt: new Date(Date.now() + 5 * 60_000),
+    };
+    // Concurrent retries cannot create duplicate inbox entries.
+    await Promise.all([fanOutAssistApprovals(args), fanOutAssistApprovals(args)]);
+    const rows = await withSystemDbAccessContext(() =>
+      db.select().from(approvalRequests).where(eq(approvalRequests.elevationRequestId, elevationId)));
+    expect(rows.map((r) => r.userId).sort()).toEqual(
+      [s.approverA.id, s.approverB.id, s.webDecider.id].sort(),
+    );
+    expect(rows.every((r) => r.status === 'pending' && r.executionId === null)).toBe(true);
+    const rowA = rows.find((r) => r.userId === s.approverA.id)!;
+    return { executionId, elevationId, rows, rowA };
+  }
+
+  async function readExecution(executionId: string) {
+    const [row] = await withSystemDbAccessContext(() =>
+      db.select().from(aiToolExecutions).where(eq(aiToolExecutions.id, executionId)));
+    return row!;
+  }
+
+  it.each(['approve', 'deny'] as const)(
+    'publishes inbox rows and mirrors a human %s onto the live tool execution',
+    async (decision) => {
+      // The low-risk synthetic approval tests the normal authenticated
+      // decision path without needing a separate authenticator fixture.
+      // The deny case uses a real Assist tier-2 request.
+      const { executionId, elevationId, rows, rowA } = await seedAssist(decision === 'approve' ? 1 : 2);
+      const response = await decide(s, s.approverA, rowA.id, decision);
+      expect(response.status).toBe(200);
+      const expectedStatus = decision === 'approve' ? 'approved' : 'denied';
+      expect((await readElevation(elevationId)).status).toBe(expectedStatus);
+      const execution = await readExecution(executionId);
+      expect(execution.status).toBe(decision === 'approve' ? 'approved' : 'rejected');
+      expect(execution.approvedBy).toBe(decision === 'approve' ? s.approverA.id : null);
+      const statuses = await readApprovals(rows.map((r) => r.id));
+      expect(statuses.get(rowA.id)).toBe(expectedStatus);
+      expect(rows.filter((r) => r.id !== rowA.id).every((r) => statuses.get(r.id) === 'expired')).toBe(true);
+    },
+  );
+
+  it('a timed-out execution cannot be granted by a stale inbox approval', async () => {
+    const { executionId, elevationId, rowA } = await seedAssist(1);
+    await withSystemDbAccessContext(() =>
+      db.update(aiToolExecutions).set({ status: 'rejected' }).where(eq(aiToolExecutions.id, executionId)));
+    const response = await decide(s, s.approverA, rowA.id, 'approve');
+    expect(response.status).toBe(409);
+    expect((await readExecution(executionId)).status).toBe('rejected');
+    expect((await readElevation(elevationId)).status).toBe('pending');
+    await expireAssistApprovalRows(executionId);
+    expect((await readApprovals([rowA.id])).get(rowA.id)).toBe('expired');
   });
 });
