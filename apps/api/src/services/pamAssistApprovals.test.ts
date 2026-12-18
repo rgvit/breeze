@@ -30,12 +30,12 @@ const args = () => ({
   expiresAt: new Date(Date.now() + 60_000),
 });
 function prepare(elevations: unknown[], existing: unknown[] = []) {
-  // The first select is the correlated pending-execution subquery, then the
-  // locked elevation lookup, followed by one existing-approval lookup/user.
+  // JS evaluates the outer select/from before the correlated subquery
+  // inside its where arguments; then it looks up existing approvals per user.
   mocks.select.mockReturnValueOnce({
-    from: () => ({ where: () => sql`select 1` }),
-  }).mockReturnValueOnce({
     from: () => ({ where: () => ({ for: async () => elevations }) }),
+  }).mockReturnValueOnce({
+    from: () => ({ where: () => sql`select 1` }),
   }).mockReturnValue({
     from: () => ({ where: () => ({ limit: async () => existing }) }),
   });
