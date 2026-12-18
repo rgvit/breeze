@@ -2231,6 +2231,41 @@ describe('#1254 PAM mobile bridge: mirror decision back to elevation', () => {
     expect(pamLifecycleMocks.createPamDecisionIntent).toHaveBeenCalledOnce();
   });
 
+  it.each(['approve', 'deny'])('Assist %s mirrors the execution without a device actuation', async (route) => {
+    const { siblingExpireSet } = mockDecideWithElevation({
+      status: 'pending', riskTier: 'medium', elevationRequestId: 'elev-1',
+    });
+    const tx = mockElevationTx([{
+      id: 'elev-1', orgId: 'org-9', deviceId: 'dev-1', flowType: 'ai_tool_action', executionId: 'exec-1',
+    }]);
+    const res = await buildApp().request(`/approvals/appr-1/${route}`, { method: 'POST' });
+    expect(res.status).toBe(200);
+    expect(tx.auditValues).toHaveBeenCalledWith(expect.objectContaining({ actor: 'technician' }));
+    expect(siblingExpireSet).toHaveBeenCalledWith(expect.objectContaining({
+      status: route === 'approve' ? 'approved' : 'rejected',
+    }));
+    expect(siblingExpireSet).toHaveBeenCalledWith(expect.objectContaining({ status: 'expired' }));
+    expect(pamLifecycleMocks.createPamDecisionIntent).not.toHaveBeenCalled();
+  });
+
+  it('refuses an Assist approval when its linked execution has already ended', async () => {
+    const { siblingExpireSet } = mockDecideWithElevation({
+      status: 'pending', riskTier: 'medium', elevationRequestId: 'elev-1',
+    });
+    mockElevationTx([{
+      id: 'elev-1', orgId: 'org-9', deviceId: 'dev-1', flowType: 'ai_tool_action', executionId: 'exec-1',
+    }]);
+    siblingExpireSet.mockImplementationOnce(() => ({
+      where: vi.fn(() => Object.assign(Promise.resolve(undefined), {
+        returning: vi.fn().mockResolvedValue([]),
+      })),
+    }));
+    const res = await buildApp().request('/approvals/appr-1/approve', { method: 'POST' });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: 'assist_tool_no_longer_pending', finalStatus: 'expired' });
+    expect(pamLifecycleMocks.createPamDecisionIntent).not.toHaveBeenCalled();
+  });
+
   it('an approve refused for an unverifiable target reports refused with the reason', async () => {
     const refusal = 'Target identity could not be verified on the device; re-request elevation.';
     mockDecideWithElevation({ status: 'pending', riskTier: 'medium', elevationRequestId: 'elev-1' });
@@ -2384,7 +2419,7 @@ describe('#1254 PAM mobile bridge: mirror decision back to elevation', () => {
 
     it('a deny of a request no end user waits on (not uac_intercept) does not notify', async () => {
       mockDecideWithElevation({ status: 'pending', riskTier: 'medium', elevationRequestId: 'elev-1' });
-      mockElevationTx([{ id: 'elev-1', orgId: 'org-9', deviceId: 'dev-1', revision: 1, flowType: 'ai_tool_action' }]);
+      mockElevationTx([{ id: 'elev-1', orgId: 'org-9', deviceId: 'dev-1', revision: 1, flowType: 'ai_tool_action', executionId: 'exec-1' }]);
       const res = await buildApp().request('/approvals/appr-1/deny', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reason: 'x' }),
       });
