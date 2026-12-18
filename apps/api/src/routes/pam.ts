@@ -761,7 +761,7 @@ pamRoutes.post(
         const expiresAt = approve
           ? new Date(now.getTime() + durationMinutes * 60_000)
           : null;
-        const actuation = await createPamDecisionIntent(tx, {
+        const actuation = row.flowType === 'ai_tool_action' ? null : await createPamDecisionIntent(tx, {
           request: {
             id: row.id,
             orgId: row.orgId,
@@ -779,7 +779,8 @@ pamRoutes.post(
         // ai_tool_executions row the SDK gate is polling — in the SAME
         // transaction (Phase 1, security finding A). If the execution is no
         // longer pending, roll everything back and 409.
-        if (row.flowType === 'ai_tool_action' && row.executionId) {
+        if (row.flowType === 'ai_tool_action') {
+          if (!row.executionId) throw new StaleExecutionError();
           const flipped = await mirrorElevationDecisionToExecution(
             tx,
             row.executionId,
@@ -800,7 +801,7 @@ pamRoutes.post(
             () => resolvePamTechnicianName(row.deviceId, { name: auth.user.name ?? null, userId: auth.user.id }));
         }
 
-        const newStatus = actuation.refusalReason ? 'denied' : updated[0]!.status;
+        const newStatus = actuation?.refusalReason ? 'denied' : updated[0]!.status;
         return { kind: 'ok' as const, row, newStatus, actuation };
       });
     } catch (err) {
@@ -860,7 +861,7 @@ pamRoutes.post(
     // `approve`, but the audit result, the published event and the response
     // all report the refusal, and none of them reports it as an approval.
     // Clients must read `enforcementStatus` to tell the approver.
-    const refusalReason = result.actuation.refusalReason;
+    const refusalReason = result.actuation?.refusalReason;
     writeAuditEvent(c, {
       orgId: result.row.orgId,
       actorType: 'user',
@@ -893,7 +894,7 @@ pamRoutes.post(
     // runAfterDbContextExit also runs the work when the request rolls back;
     // expireSupersededMobileApprovals only touches rows whose elevation is no
     // longer pending, so that is a no-op.
-    if (result.row.flowType === 'uac_intercept') {
+    if (result.row.flowType === 'uac_intercept' || result.row.flowType === 'ai_tool_action') {
       const elevationId = result.row.id;
       runAfterDbContextExit(`pam: expire sibling mobile approvals (elevation ${elevationId})`, () =>
         expireSupersededMobileApprovals(elevationId),
@@ -920,11 +921,13 @@ pamRoutes.post(
       success: true,
       id: result.row.id,
       status: result.newStatus,
-      enforcementStatus: refusalReason
-        ? 'refused'
-        : result.actuation.desiredState === 'active'
-          ? 'pending_dispatch'
-          : 'cleanup_pending',
+      ...(result.actuation ? {
+        enforcementStatus: refusalReason
+          ? 'refused'
+          : result.actuation.desiredState === 'active'
+            ? 'pending_dispatch'
+            : 'cleanup_pending',
+      } : {}),
       ...(refusalReason ? { reason: refusalReason } : {}),
     });
   },
